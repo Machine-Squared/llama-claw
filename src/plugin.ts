@@ -145,7 +145,7 @@ function transformInto(
     const st = ensureState(providerID, editor, opts, runtime)
     if (!st) continue
     editor.update(providerID, (p) => {
-      p.name = p.name === providerID ? st.options.displayName ?? providerID : p.name
+      p.name = p.name == null || p.name === providerID ? st.options.displayName ?? p.name ?? providerID : p.name
       p.activation = "enabled"
       rewriteConnection(p, st)
     })
