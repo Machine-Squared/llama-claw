@@ -75,22 +75,35 @@ export function isSelector(model: LlamaSwapModel): boolean {
   return model.meta?.llamaswap?.type === "selector"
 }
 
-function mapOne(model: LlamaSwapModel, ctx: MapContext): MappedModel {
+/**
+ * llama-swap lists every backend it fronts — including whisper.cpp STT servers
+ * (`audio->text`, no text input) and TTS models (`text->audio`). Those never
+ * serve /chat/completions, and OpenCode has no STT/TTS runtime to call them
+ * with, so they must stay out of the catalog entirely.
+ */
+function isChatServable(input: string[], output: string[]): boolean {
+  return input.includes("text") && output.includes("text")
+}
+
+function mapOne(model: LlamaSwapModel, ctx: MapContext): MappedModel | null {
   const ls = model.meta?.llamaswap
+  const input = inputModalities(model, ctx)
+  const output = outputModalities(model)
+  if (!isChatServable(input, output)) return null
   const context =
     model.context_length ?? ls?.max_input_tokens ?? model.meta?.n_ctx ?? ctx.defaultContext
-  const output = ls?.max_output_tokens ?? Math.min(ctx.defaultOutput, Math.max(1, Math.floor(context / 8)))
+  const outputLimit = ls?.max_output_tokens ?? Math.min(ctx.defaultOutput, Math.max(1, Math.floor(context / 8)))
   const spec: ModelSpec = {
     name: model.name || model.id,
     capabilities: {
       tools: supportsTools(model),
-      input: inputModalities(model, ctx),
-      output: outputModalities(model),
+      input,
+      output,
     },
     // llama.cpp servers key the output limit off `max_tokens`; force it so
     // reasoning-heavy requests don't silently drop the limit.
     compatibility: { maxTokensField: "max_tokens" },
-    limit: { context, output },
+    limit: { context, output: outputLimit },
     status: "active",
     enabled: true,
     // NOTE: `created` from /v1/models is the per-request list timestamp
@@ -135,6 +148,7 @@ export function mapModels(
   const mapped = models
     .filter((m) => includeSelectors || !isSelector(m))
     .map((m) => mapOne(m, ctx))
+    .filter((m): m is MappedModel => m !== null)
   refineSelectors(mapped, ctx)
   return mapped
 }

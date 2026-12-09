@@ -75,3 +75,28 @@ test("running state is accepted without error", () => {
   const mapped = mapModels(models, [{ model: "Qwen3.8-Flash-Next-Tiered", state: "ready" }], base)
   expect(mapped.length).toBe(models.filter((m) => !isSelector(m) || true).length)
 })
+
+test("skips non-chat models (whisper STT, TTS)", () => {
+  const models = [
+    {
+      id: "whisper-large-v3",
+      name: "Whisper Large v3",
+      architecture: { modality: "audio->text", input_modalities: ["audio"], output_modalities: ["text"] },
+      capabilities: { audio_transcriptions: true },
+    },
+    {
+      id: "tts-1",
+      name: "TTS",
+      architecture: { modality: "text->audio", input_modalities: ["text"], output_modalities: ["audio"] },
+      capabilities: {},
+    },
+    {
+      id: "chat-model",
+      name: "Chat",
+      architecture: { modality: "text+audio->text", input_modalities: ["text", "audio"], output_modalities: ["text"] },
+      capabilities: { function_calling: true },
+    },
+  ]
+  const mapped = mapModels(models as any, [], { baseURL: "http://x", audioInput: true })
+  expect(mapped.map((m) => m.id)).toEqual(["chat-model"])
+})
