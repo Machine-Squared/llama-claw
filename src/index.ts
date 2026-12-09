@@ -99,37 +99,58 @@ function rebrandArgs(args: unknown[], ourSymbol: symbol): void {
 }
 
 /**
- * Wrap every function reachable on `value` (one level deep: `protocol.body.from`
- * is the real request entry) so each call rebrands foreign views first.
+ * Wrap every function on `value` (recursively, in place) so each call
+ * rebrands foreign views first. In-place mutation + Proxy wrappers keep
+ * prototypes, getters, symbols and function properties (schema `.ast`,
+ * Effect.fn extras) intact — replacing objects with plain copies breaks the
+ * stream decode pipeline.
  */
 // oxlint-disable-next-line typescript-eslint/no-explicit-any
-function wrapDeep(value: any, ourSymbol: symbol, depth = 0): any {
-  if (typeof value === "function") {
-    const fn = function (this: unknown, ...args: unknown[]) {
-      rebrandArgs(args, ourSymbol)
-      return value.apply(this, args)
-    }
+function wrapDeep(value: any, ourSymbol: symbol, seen = new WeakSet<object>(), depth = 0): void {
+  if (!value || typeof value !== "object" || seen.has(value) || depth > 4) return
+  seen.add(value)
+  const keys: (string | symbol)[] = [...Object.getOwnPropertyNames(value), ...Object.getOwnPropertySymbols(value)]
+  for (const key of keys) {
+    let current: unknown
     try {
-      Object.defineProperty(fn, "name", { value: value.name, configurable: true })
-    } catch {}
-    return fn
+      current = value[key]
+    } catch {
+      continue // accessor that throws on read: leave alone
+    }
+    if (typeof current === "function") {
+      const existing = current as unknown as Rec
+      if (existing.__llamaClawWrapped) continue
+      type Fn = (...args: unknown[]) => unknown
+      const handler: ProxyHandler<Fn> = {
+        apply(target, thisArg, args) {
+          rebrandArgs(args, ourSymbol)
+          return Reflect.apply(target, thisArg, args)
+        },
+      }
+      const wrapper: Fn = new Proxy(current as Fn, handler)
+      ;(wrapper as unknown as Rec).__llamaClawWrapped = true
+      try {
+        value[key] = wrapper
+      } catch {
+        // read-only property: skip
+      }
+    } else if (current && typeof current === "object") {
+      wrapDeep(current, ourSymbol, seen, depth + 1)
+    }
   }
-  if (!value || typeof value !== "object" || depth >= 2) return value
-  if (Array.isArray(value)) return value
-  const out: Rec = {}
-  for (const [key, v] of Object.entries(value)) out[key] = wrapDeep(v, ourSymbol, depth + 1)
-  return out
 }
 
 /**
- * Wrap the record's protocol so every entry point rebrands core-built views
- * before our copy's code touches them. Idempotent per record.
+ * Bridge the record's protocol (and everything hanging off it) so every entry
+ * point rebrands core-built views before our copy's code touches them.
+ * Idempotent per record; mutates in place.
  */
 function bridgeRecord(record: Rec, ourSymbol: symbol): void {
   if (record.__llamaClawBridged) return
   const inner = record.protocol
-  if (!inner || typeof inner !== "object") return
-  record.protocol = wrapDeep(inner, ourSymbol)
+  if (inner && typeof inner === "object") wrapDeep(inner, ourSymbol)
+  const transport = record.transport
+  if (transport && typeof transport === "object") wrapDeep(transport, ourSymbol)
   record.__llamaClawBridged = true
 }
 
