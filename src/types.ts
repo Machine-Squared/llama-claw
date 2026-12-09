@@ -139,5 +139,5 @@ export const DEFAULTS = {
   includeSelectors: true,
   defaultContext: 8192,
   defaultOutput: 4096,
-  languagePackage: "@opencode/ai/providers/openai-compatible",
+  languagePackage: "llama-claw",
 } as const

@@ -10,9 +10,11 @@
  */
 
 type StockModel = (modelID: string, settings: unknown) => { api: object } & Record<string, unknown>
+type AudioInstaller = (record: Record<string, unknown>) => void
 
 let stock: StockModel | null = null
 let aiLoadError: unknown
+let installAudio: AudioInstaller | null = null
 
 /**
  * Start loading the OpenAI-compatible provider module. Called from the plugin
@@ -28,11 +30,23 @@ export function preloadAI(): void {
     .catch((e) => {
       aiLoadError = e
     })
+  void import("./audio.ts")
+    .then((m) => {
+      installAudio = m.installAudioLowering as AudioInstaller
+    })
+    .catch((e) => {
+      aiLoadError ??= e
+    })
 }
 
 /** The stock `model(modelID, settings)` factory, or null while loading. */
 export function stockModel(): StockModel | null {
   return stock
+}
+
+/** The audio-lowering installer from ./audio.ts, or null while loading. */
+export function audioInstaller(): AudioInstaller | null {
+  return installAudio
 }
 
 /** Why the stock module failed to load, if it did. */

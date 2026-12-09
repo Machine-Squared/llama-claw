@@ -21,7 +21,7 @@
 export { default } from "./plugin.ts"
 
 import { appendFileSync } from "node:fs"
-import { stockLoadError, stockModel } from "./ai-load.ts"
+import { audioInstaller, stockLoadError, stockModel } from "./ai-load.ts"
 
 // ---------------------------------------------------------------------------
 // Cross-copy API bridge
@@ -204,7 +204,22 @@ function buildRoute(modelID: string, settings: any): unknown {
     return built
   }
   bridgeRecord(record, ourSymbol)
-  debugLog(`bridge: ${modelID} bridged (api=${record.name})`)
+  // Audio + video media parts survive core's modality gate only when the API
+  // is named "interactions" (core/src/session/model-request.ts AUDIO_VIDEO_APIS).
+  // Our body.from wrapper turns surviving audio into OpenAI `input_audio`
+  // items that llama.cpp's server accepts.
+  const apiName = settings?.llamaClawApiName
+  if (apiName === undefined || apiName === true) record.name = "interactions"
+  else if (typeof apiName === "string" && apiName !== "") record.name = apiName
+  const install = audioInstaller()
+  if (install && settings?.llamaClawAudio !== false) {
+    try {
+      install(record)
+    } catch (e) {
+      debugLog(`audio: install failed for ${modelID}: ${(e as Error).message}`)
+    }
+  }
+  debugLog(`bridge: ${modelID} bridged (api=${record.name}, audio=${record.protocol?.body?.__llamaClawAudio === true})`)
   return { ...built, api: record }
 }
 

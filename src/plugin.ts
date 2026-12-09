@@ -66,7 +66,7 @@ function resolveOptions(
       baseURL: normalizeBaseURL(explicit.baseURL),
       languagePackage,
       audioInput: explicit.audioInput ?? defaultMultimodal(languagePackage),
-      videoInput: explicit.videoInput ?? defaultMultimodal(languagePackage),
+      videoInput: explicit.videoInput ?? false,
     }
   }
   const pkg = typeof record?.provider.package === "string" ? record.provider.package : ""
@@ -77,24 +77,22 @@ function resolveOptions(
     headers: opts.headers,
     languagePackage,
     audioInput: opts.audioInput ?? defaultMultimodal(languagePackage),
-    videoInput: opts.videoInput ?? defaultMultimodal(languagePackage),
+    videoInput: opts.videoInput ?? false,
     includeSelectors: opts.includeSelectors,
     defaultContext: opts.defaultContext,
     defaultOutput: opts.defaultOutput,
   }
 }
 
-/** Audio/video lowering only exists in llama-claw's own language package. */
+/**
+ * Audio lowering lives in llama-claw's own language package (`model()` in
+ * src/index.ts). When routing through it, audio-capable models may declare
+ * audio input; the stock OpenAI-compatible package cannot receive audio, so
+ * those routes keep it out of the catalog. Video stays off by default either
+ * way (llama.cpp's chat server has no `video_url` support).
+ */
 function defaultMultimodal(languagePackage: string): boolean {
-  return languagePackage !== DEFAULTS.languagePackage
-}
-
-/** Is this provider record one of ours? Explicitly listed, previously matched, or marker package. */
-function isOurs(providerID: string, record: Record_, runtime: Runtime, opts: PluginOptions): boolean {
-  if (opts.servers?.[providerID]) return true
-  if (runtime.servers.has(providerID)) return true
-  const pkg = typeof record.provider.package === "string" ? record.provider.package : ""
-  return pkg.includes(opts.matchPackage ?? DEFAULTS.matchPackage)
+  return languagePackage === "llama-claw" || languagePackage.includes("llama-claw")
 }
 
 /** Resolve and cache the ServerState for an option-declared provider. */
