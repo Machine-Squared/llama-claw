@@ -100,3 +100,34 @@ test("skips non-chat models (whisper STT, TTS)", () => {
   const mapped = mapModels(models as any, [], { baseURL: "http://x", audioInput: true })
   expect(mapped.map((m) => m.id)).toEqual(["chat-model"])
 })
+
+test("extraModels patch discovered + synthesize missing", () => {
+  const models = [
+    {
+      id: "chat-model",
+      name: "Chat",
+      architecture: { modality: "text->text", input_modalities: ["text"], output_modalities: ["text"] },
+      capabilities: { function_calling: true, vision: true },
+      context_length: 1000,
+    },
+  ]
+  const opts = {
+    baseURL: "http://x",
+    extraModels: [
+      { id: "chat-model", context: 8192, input: 7000, efforts: ["low", "high"], image: false, settings: { reasoningEffort: "medium" } },
+      { id: "ghost-model", name: "Ghost", context: 4096, output: 512, audio: true, efforts: [] },
+    ],
+  }
+  const mapped = mapModels(models as any, [], opts as any)
+  const ids = mapped.map((m) => m.id).sort()
+  expect(ids).toEqual(["chat-model", "ghost-model"])
+  const chat = mapped.find((m) => m.id === "chat-model")!
+  expect(chat.spec.limit).toEqual({ context: 8192, input: 7000, output: expect.anything() })
+  expect(chat.spec.capabilities.input).not.toContain("image") // explicitly turned off
+  expect(chat.spec.variants?.map((v) => v.id)).toEqual(["low", "high"]) // thinkingVariants default off when not present before
+  expect(chat.spec.settings).toEqual({ reasoningEffort: "medium" })
+  const ghost = mapped.find((m) => m.id === "ghost-model")!
+  expect(ghost.spec.capabilities.input).toEqual(["text", "audio"])
+  expect(ghost.spec.limit).toEqual({ context: 4096, input: 4096, output: 512 })
+  expect(ghost.spec.variants?.map((v) => v.id)).toEqual(["noreasoning"]) // thinking default on
+})

@@ -71,6 +71,37 @@ export interface ModelSpec {
   compatibility?: Record<string, unknown>
   status?: "alpha" | "beta" | "deprecated" | "active"
   enabled: boolean
+  /** Reasoning-effort variants (from `extraModels.efforts`). */
+  variants?: Array<{ id: string; settings?: Record<string, unknown>; body?: Record<string, unknown> }>
+  /** Default request settings (e.g. reasoningEffort), merged by extraModels. */
+  settings?: Record<string, unknown>
+  /** Raw request-body patches (e.g. chat_template_kwargs), merged by extraModels. */
+  body?: Record<string, unknown>
+}
+
+/**
+ * A Nix-authoritative catalog entry: applied OVER what llama-swap reports, and
+ * synthesized when the server is down or omits the model. The deployment (see
+ * DESIGN.md / NixOS module) owns limits, effort ladders and modalities; the
+ * server owns names and liveness.
+ */
+export interface ExtraModel {
+  id: string
+  name?: string
+  enabled?: boolean
+  context?: number
+  input?: number
+  output?: number
+  tools?: boolean
+  image?: boolean
+  audio?: boolean
+  /** Reasoning-effort ladder; each becomes a `#<id>` variant. [] disables. */
+  efforts?: string[]
+  /** Append the `#noreasoning` escape variant. Default: keep current. */
+  thinkingVariants?: boolean
+  settings?: Record<string, unknown>
+  body?: Record<string, unknown>
+  compatibility?: Record<string, unknown>
 }
 
 /** What a mapped model becomes in OpenCode. */
@@ -109,6 +140,15 @@ export interface ServerOptions {
   defaultContext?: number
   /** Fallback output window. Default 4096. */
   defaultOutput?: number
+  /**
+   * Authoritative catalog entries merged over the discovered ones (and
+   * synthesized when the server is unreachable). This is how a declarative
+   * deployment (NixOS) keeps limits, effort ladders and modality flags in
+   * charge of what the live server reports.
+   */
+  extraModels?: ExtraModel[]
+  /** Default `thinkingVariants` for extras without it. Default true. */
+  thinkingVariants?: boolean
 }
 
 /** Plugin-level options (opencode.json `plugins[].options`). */

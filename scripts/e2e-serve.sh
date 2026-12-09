@@ -19,7 +19,7 @@ cat > "$CFG/opencode/opencode.json" <<EOF
 {
   "\$schema": "https://opencode.ai/config.json",
   "plugins": [
-    { "package": "file://$REPO", "options": { "refreshMs": 5000, "servers": { "$PROVIDER": { "baseURL": "$SWAP_URL" } } } }
+    { "package": "file://$REPO", "options": { "refreshMs": 5000, "servers": { "$PROVIDER": { "baseURL": "$SWAP_URL", "extraModels": [ { "id": "e2e-ghost", "name": "E2E Ghost", "context": 32768, "input": 30000, "output": 4096, "efforts": ["low", "high"], "settings": { "reasoningEffort": "medium" } } ] } } } }
   ],
   "providers": {
     "$PROVIDER": {
@@ -63,6 +63,8 @@ if [ -n "$CATA" ]; then
   echo "$CATA" | jq 'length'
   echo "$CATA" | jq -r '.[:5][] | "\(.id)  ctx=\(.limit.context) out=\(.limit.output) in=\(.capabilities.input|join("+")) tools=\(.capabilities.tools)"'
   echo "$CATA" | jq -r '.[] | select(.id | test("Omni")) | .id' | head -5
+  echo "--- extraModels applied? ---"
+  echo "$CATA" | jq -c '.[] | select(.id=="e2e-ghost") | {id, name, limit, variants: (.variants // [] | map(.id)), settings}'
   echo "--- package rewritten? ---"
   curl -fsS -u "$AUTH" "http://127.0.0.1:$SERVE_PORT/api/provider" | jq -r --arg p "$PROVIDER" '.data[] | select(.id==$p) | .package // .id' || true
 else

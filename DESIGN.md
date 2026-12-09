@@ -208,17 +208,31 @@ AISDKNative.packageName normalization must be re-verified with a file:// URL
 
 ## Phases
 
-- **P0** scaffold, fixtures from live server, mapping unit tests ✅ (this commit)
-- **P1** discovery + plugin transform (chat/decision/embedding catalog) → verify
-  catalog via `opencode serve` + `GET /api/model?providerID=llama-swap`
-- **P2** provider package language entrypoint + sentinel audio lowering → live E2E
-  audio chat against Qwen3-Omni on :9930 (fixture: 16k wav)
-- **P3** transcription + speech entrypoints (vendored multipart), images live-test,
-  selector models, /props live n_ctx
+- **P0** scaffold, fixtures from live server, mapping unit tests ✅
+- **P1** discovery + plugin transform (catalog injection, polling, package rewrite
+  to self-route) → ✅ verified live: 56 models via `GET /api/model`, package +
+  baseURL rewrite committed, stable catalog hash.
+- **P2** provider package language entrypoint (cross-copy bridge, lazy preload,
+  auth sanitize) + sentinel audio lowering → ✅ verified live end-to-end: text
+  chat with reasoning/tokens streams through our `model()`, and a WAV attachment
+  reached llama-swap as `{"type":"input_audio"}` (proven via request captures).
+- **P3** endpoint audit → **closed by scope reduction.** OpenCode 2.4.6 core has
+  no runtime callers for embeddings, STT (`/v1/audio/transcriptions`), TTS
+  (`/v1/audio/speech`), or rerank: the provider contract exposes exactly one
+  entrypoint, `model(modelID, settings)`, routed through the chat/decision/image
+  model kinds. Chat is therefore the only endpoint with a caller, and it is
+  fully wired — including image input (native `image_url` path) and audio input
+  (our `input_audio` lowering). What P3 did instead: the catalog now skips
+  whisper/TTS entries llama-swap lists but never serves over chat (no text input
+  or no text output). Video input stays off by default: llama.cpp chat
+  completions accept neither `video_url` nor video parts.
 - **P4** NixOS module integration (`modules/llm/opencode/llama-claw.nix`), remove
-  now-obsolete bundle patches, flake input wiring
+  now-obsolete bundle patches, flake input wiring → in progress
 - **P5** polish: reasoning variants from /props, temperature detection,
-  `supported_parameters` mapping, peer/group hosts, load-state surfacing, docs
+  `supported_parameters` mapping, peer/group hosts, load-state surfacing, docs.
+  Note: live decode progress (tokens/sec from `GET /api/metrics`) has no
+  OpenCode surface — the provider API exposes no progress hook; streaming
+  tokens are the only progress channel, which llama-swap already provides.
 
 ## Non-goals
 

@@ -210,6 +210,14 @@ function applyToCatalog(editor: Editor, st: ServerState): void {
       model.cost = []
       model.status = m.spec.status ?? "active"
       model.enabled = userDisabled ? false : m.spec.enabled
+      // Effort ladder + request defaults from extraModels: the spec owns these
+      // wholesale (config-level model options layer on top at request time).
+      // `variants` is a REQUIRED Model.Info field — never delete it, only empty it.
+      model.variants = (m.spec.variants ?? []) as typeof model.variants
+      if (m.spec.settings !== undefined) model.settings = m.spec.settings as typeof model.settings
+      else Reflect.deleteProperty(model, "settings")
+      if (m.spec.body !== undefined) model.body = m.spec.body as typeof model.body
+      else Reflect.deleteProperty(model, "body")
     })
   }
   for (const id of st.applied) {
@@ -244,7 +252,14 @@ function startProbe(ctx: Plugin.Context, st: ServerState, runtime: Runtime, refr
         console.error(`llama-claw: probe failed for ${st.providerID} (${st.baseURL}): ${message}`)
         st.lastError = message
       }
-      // Keep serving the last good catalog.
+      // Keep serving the last good catalog. With no catalog yet, an
+      // authoritative extraModels list still builds one — the deploy must
+      // survive llama-swap being down at OpenCode startup.
+      if (!st.specs && (st.options.extraModels?.length ?? 0) > 0) {
+        st.specs = mapModels([], [], st.options)
+        st.hash = catalogHash(st.specs)
+        await ctx.provider.reload()
+      }
     } finally {
       st.probing = false
     }

@@ -150,7 +150,119 @@ export function mapModels(
     .map((m) => mapOne(m, ctx))
     .filter((m): m is MappedModel => m !== null)
   refineSelectors(mapped, ctx)
+  mergeExtraModels(mapped, options)
   return mapped
+}
+
+// ---------------------------------------------------------------------------
+// extra models + overrides (Nix-authoritative catalog entries)
+// ---------------------------------------------------------------------------
+
+const DEFAULT_EFFORTS = ["low", "medium", "high"]
+
+function buildVariants(efforts: string[], thinking: boolean): NonNullable<ModelSpec["variants"]> {
+  const variants: NonNullable<ModelSpec["variants"]> = efforts.map((id) => ({ id, settings: { reasoningEffort: id } }))
+  if (thinking) {
+    // The noreasoning escape: reasoning_effort "none" for servers that honor it
+    // server-side, plus enable_thinking=false for jinja templates that consume it.
+    variants.push({
+      id: "noreasoning",
+      settings: { reasoningEffort: "none" },
+      body: { chat_template_kwargs: { enable_thinking: false } },
+    })
+  }
+  return variants
+}
+
+function shallowBodyMerge(
+  base: Record<string, unknown> | undefined,
+  patch: Record<string, unknown>,
+): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...base }
+  for (const [k, v] of Object.entries(patch)) {
+    // shallow-merge nested objects like chat_template_kwargs instead of clobbering
+    if (v && typeof v === "object" && !Array.isArray(v) && out[k] && typeof out[k] === "object" && !Array.isArray(out[k])) {
+      out[k] = { ...(out[k] as Record<string, unknown>), ...(v as Record<string, unknown>) }
+    } else {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+/**
+ * Apply authoritative `extraModels` over discovered specs: patch the fields the
+ * extra actually declares (never clobbering the rest), and synthesize models
+ * the server does not report at all.
+ */
+export function mergeExtraModels(models: MappedModel[], options: ServerOptions): void {
+  const extras = options.extraModels ?? []
+  if (extras.length === 0) return
+  const byId = new Map(models.map((m) => [m.id, m]))
+  for (const extra of extras) {
+    if (!extra || typeof extra.id !== "string") continue
+    const existing = byId.get(extra.id)
+    if (existing) {
+      const merged: MappedModel = { ...existing, spec: { ...existing.spec, capabilities: { ...existing.spec.capabilities } } }
+      const spec = merged.spec
+      if (extra.name) spec.name = extra.name
+      if (extra.enabled !== undefined) spec.enabled = extra.enabled
+      if (extra.context !== undefined || extra.input !== undefined || extra.output !== undefined) {
+        spec.limit = {
+          context: extra.context ?? spec.limit.context,
+          input: extra.input ?? spec.limit.input,
+          output: extra.output ?? spec.limit.output,
+        }
+      }
+      if (extra.efforts !== undefined) {
+        const hadThinking = (spec.variants ?? []).some((v) => v.id === "noreasoning")
+        spec.variants = buildVariants(extra.efforts, extra.thinkingVariants ?? hadThinking)
+      }
+      if (extra.tools !== undefined) spec.capabilities.tools = extra.tools
+      if (extra.image !== undefined || extra.audio !== undefined) {
+        // add/remove only the flagged modalities on the discovered input;
+        // replacing the whole array clobbers modalities the extra doesn't mention
+        const input = new Set(spec.capabilities.input)
+        if (extra.image !== undefined) {
+          if (extra.image) input.add("image")
+          else input.delete("image")
+        }
+        if (extra.audio !== undefined) {
+          if (extra.audio) input.add("audio")
+          else input.delete("audio")
+        }
+        spec.capabilities.input = [...input]
+      }
+      if (extra.settings) spec.settings = { ...spec.settings, ...extra.settings }
+      if (extra.body) spec.body = shallowBodyMerge(spec.body, extra.body)
+      if (extra.compatibility) spec.compatibility = { ...spec.compatibility, ...extra.compatibility }
+      const idx = models.indexOf(existing)
+      models[idx] = merged
+      byId.set(extra.id, merged)
+      continue
+    }
+    const context = extra.context ?? options.defaultContext ?? DEFAULTS.defaultContext
+    const output = extra.output ?? options.defaultOutput ?? DEFAULTS.defaultOutput
+    const thinking = extra.thinkingVariants ?? options.thinkingVariants !== false
+    const spec: ModelSpec = {
+      name: extra.name ?? extra.id,
+      capabilities: {
+        tools: extra.tools ?? true,
+        input: ["text", ...(extra.image ? ["image"] : []), ...(extra.audio ? ["audio"] : [])],
+        output: ["text"],
+      },
+      limit: { context, input: extra.input ?? context, output },
+      compatibility: extra.compatibility ? { maxTokensField: "max_tokens", ...extra.compatibility } : { maxTokensField: "max_tokens" },
+      status: "active",
+      enabled: extra.enabled ?? true,
+      variants: buildVariants(extra.efforts ?? DEFAULT_EFFORTS, thinking),
+      settings: extra.settings,
+      body: extra.body,
+    }
+    const created: MappedModel = { id: extra.id, spec }
+    models.push(created)
+    byId.set(extra.id, created)
+  }
 }
 
 /** Deterministic hash (djb2) of the catalog for change detection. */
