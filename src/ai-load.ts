@@ -6,50 +6,81 @@
  * provider entry, and must never statically import "@opencode/ai" — the plugin
  * loader would then fail outright whenever that specifier cannot be resolved.
  * The provider module is also needed synchronously by `model()`, so the plugin
- * setup preloads it here; `model()` waits on the cache.
+ * setup preloads it here; `model()` reads the cache.
+ *
+ * Cross-instance sharing: OpenCode's plugin loader imports the plugin through
+ * its sandbox, while the provider loader imports the package entrypoint
+ * directly (`import(file://…/src/index.ts)`). When the package lives in a
+ * store path these can be DIFFERENT module instances of the same file, and
+ * only the plugin instance runs setup()/preloadAI(). The resolved module is
+ * therefore parked on `globalThis` under a fixed key so every instance of
+ * llama-claw in the process shares one stock module (and one copy of
+ * @opencode/ai, whose Effect runtime must stay singular).
  */
 
 type StockModel = (modelID: string, settings: unknown) => { api: object } & Record<string, unknown>
-type AudioInstaller = (record: Record<string, unknown>) => void
+type AudioInstall = (record: Record<string, unknown>) => void
 
-let stock: StockModel | null = null
-let aiLoadError: unknown
-let installAudio: AudioInstaller | null = null
+interface SharedState {
+  stock?: StockModel
+  error?: unknown
+  started?: boolean
+  audioInstall?: AudioInstall
+}
+
+const SHARED_KEY = "__llamaClawShared"
+
+function shared(): SharedState {
+  const g = globalThis as Record<string, unknown>
+  return (g[SHARED_KEY] ??= {}) as SharedState
+}
 
 /**
- * Start loading the OpenAI-compatible provider module. Called from the plugin
- * setup so the module graph is warm before core ever routes a request through
- * `model()`. Safe to call repeatedly.
+ * Start loading the OpenAI-compatible provider module (and the audio lowering
+ * helper). Called from the plugin setup (and defensively from `model()` on a
+ * cold shared cache). Safe to call repeatedly from any module instance.
  */
 export function preloadAI(): void {
-  if (stock || aiLoadError) return
-  void import("@opencode/ai/providers/openai-compatible")
-    .then((m) => {
-      stock = m.model as StockModel
-    })
-    .catch((e) => {
-      aiLoadError = e
-    })
+  const s = shared()
+  if (s.stock || s.error || s.started) return
+  s.started = true
+  // audio.ts statically imports ProviderShared from "@opencode/ai/internal",
+  // so it must stay dynamic too; the installer is shared across instances like
+  // the stock module.
   void import("./audio.ts")
     .then((m) => {
-      installAudio = m.installAudioLowering as AudioInstaller
+      const st = shared()
+      if (!st.audioInstall) st.audioInstall = m.installAudioLowering as AudioInstall
+    })
+    .catch(() => {
+      // audio lowering stays off; chat still works
+    })
+  void import("@opencode/ai/providers/openai-compatible")
+    .then((m) => {
+      const st = shared()
+      if (!st.stock) st.stock = m.model as StockModel
     })
     .catch((e) => {
-      aiLoadError ??= e
+      const st = shared()
+      if (!st.error) st.error = e
     })
 }
 
 /** The stock `model(modelID, settings)` factory, or null while loading. */
 export function stockModel(): StockModel | null {
-  return stock
-}
-
-/** The audio-lowering installer from ./audio.ts, or null while loading. */
-export function audioInstaller(): AudioInstaller | null {
-  return installAudio
+  const s = shared()
+  if (!s.stock && !s.error && !s.started) preloadAI()
+  return s.stock ?? null
 }
 
 /** Why the stock module failed to load, if it did. */
 export function stockLoadError(): unknown {
-  return aiLoadError
+  return shared().error
+}
+
+/** The audio lowering installer, or null while loading / if it failed. */
+export function audioInstaller(): AudioInstall | null {
+  const s = shared()
+  if (!s.audioInstall && !s.started) preloadAI()
+  return s.audioInstall ?? null
 }

@@ -12,6 +12,12 @@ LOG=${LOG:-/tmp/opencode/llama-claw-e2e/serve.log}
 SERVE_PORT=${SERVE_PORT:-19230}
 SWAP_URL=${SWAP_URL:-http://127.0.0.1:9930/v1}
 PROVIDER=${PROVIDER:-llama-swap}
+# LC_DIR: package directory to load (store path for the Nix-deployed layout);
+# default: the dev repo. When set, requests also route through it (the bare
+# "llama-claw" name would resolve to the dev repo via cwd otherwise).
+LC_DIR=${LC_DIR:-$REPO}
+LC_LANG=""
+[ "$LC_DIR" = "$REPO" ] || LC_LANG=', "languagePackage": "file://'"$LC_DIR"'/src/index.ts"'
 
 mkdir -p "$CFG/opencode"
 rm -f "$CFG/opencode/opencode.json"
@@ -19,7 +25,7 @@ cat > "$CFG/opencode/opencode.json" <<EOF
 {
   "\$schema": "https://opencode.ai/config.json",
   "plugins": [
-    { "package": "file://$REPO", "options": { "refreshMs": 5000, "servers": { "$PROVIDER": { "baseURL": "$SWAP_URL", "extraModels": [ { "id": "e2e-ghost", "name": "E2E Ghost", "context": 32768, "input": 30000, "output": 4096, "efforts": ["low", "high"], "settings": { "reasoningEffort": "medium" } } ] } } } }
+    { "package": "file://$LC_DIR", "options": { "refreshMs": 5000$LC_LANG, "servers": { "$PROVIDER": { "baseURL": "$SWAP_URL", "extraModels": [ { "id": "e2e-ghost", "name": "E2E Ghost", "context": 32768, "input": 30000, "output": 4096, "efforts": ["low", "high"], "settings": { "reasoningEffort": "medium" } } ] } } } }
   ],
   "providers": {
     "$PROVIDER": {
