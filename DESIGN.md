@@ -226,8 +226,17 @@ AISDKNative.packageName normalization must be re-verified with a file:// URL
   whisper/TTS entries llama-swap lists but never serves over chat (no text input
   or no text output). Video input stays off by default: llama.cpp chat
   completions accept neither `video_url` nor video parts.
-- **P4** NixOS module integration (`modules/llm/opencode/llama-claw.nix`), remove
-  now-obsolete bundle patches, flake input wiring → in progress
+- **P4** NixOS module integration → ✅ built and verified: `buildNpmPackage`
+  store package (`llama-claw.nix` in `~/Projects/NIXOS/modules/llm/opencode/`),
+  plugin loaded from the store dir, requests routed via
+  `file://<store>/lib/node_modules/llama-claw/src/index.ts`, `listen` MCP from
+  the store `src/`, flake input `opencode-llama` → `llama-claw`. Store-path E2E:
+  catalog 56+ghost, chat (`STORE-OK`), audio transcription via Qwen3-Omni with
+  `input_audio` confirmed in the llama-swap capture. Note the one gotcha this
+  phase caught: the plugin loader and the provider loader can import
+  llama-claw as TWO module instances of the same file (sandbox wrap vs direct
+  `import(file://…)`), so the preloaded `@opencode/ai` is shared via
+  `globalThis` (`src/ai-load.ts`). `nixos-rebuild switch` pending (root).
 - **P5** polish: reasoning variants from /props, temperature detection,
   `supported_parameters` mapping, peer/group hosts, load-state surfacing, docs.
   Note: live decode progress (tokens/sec from `GET /api/metrics`) has no

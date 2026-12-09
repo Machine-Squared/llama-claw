@@ -1,0 +1,89 @@
+# llama-claw
+
+OpenCode provider + live model discovery for **llama-swap** (and plain
+llama.cpp `llama-server` hosts). One package, three roles in OpenCode ≥ 2.4.6:
+
+| Role | Where it plugs in | What it does |
+|---|---|---|
+| Discovery plugin | `plugins[]` | registers the provider, discovers `/v1/models` + `/running` live, polls, injects caps/limits/variants; merges Nix-authoritative `extraModels` over whatever the server reports |
+| Language package | `providers.<id>.package` | routes chat requests through its own `model()` with **audio-aware lowering** (`input_audio`) — the stock OpenAI-compatible package hard-rejects audio |
+| `listen` MCP server | `mcp.servers.audio` | one tool: hands a local audio file to audio-capable models (ffmpeg-normalized 16 kHz mono WAV), zero npm deps |
+
+## Why not just `@opencode/ai/providers/openai-compatible`?
+
+- **Audio never reaches the request.** OpenAI Chat lowering rejects audio media
+  parts; only llama.cpp's System One endpoint speaks `input_audio` natively.
+  llama-claw bridges the gap: it keeps the well-tested OpenAI Chat protocol and
+  splices `input_audio` items in at body-construction time.
+- **No discovery.** The stock package ships a static catalog; llama-claw keeps
+  the catalog live (models added to llama-swap appear without a config change)
+  and can be overlaid from Nix for the truth (limits, effort ladders,
+  `#noreasoning` variants, `reasoningEffort` defaults).
+- **The compiled `opencode` binary gives external packages no access to its
+  module graph** — llama-claw ships its own `@opencode/ai` copy and bridges
+  the two copies' private API branding at the protocol boundary (see
+  `src/index.ts` header). This is the mechanism that makes any third-party
+  OpenCode provider package work in the shipped binary.
+
+## Install (plain OpenCode)
+
+```bash
+git clone https://github.com/machineonamission/llama-claw
+cd llama-claw && bun install
+```
+
+```jsonc
+// opencode.json
+{
+  "plugins": [
+    {
+      "package": "file:///path/to/llama-claw",
+      "options": {
+        "refreshMs": 60000,
+        "servers": {
+          "llama-swap": {
+            "baseURL": "http://127.0.0.1:9930/v1",
+            "audioInput": true,          // default true when routing through llama-claw
+            "extraModels": [             // optional: authoritative overrides / offline catalog
+              { "id": "my-model", "context": 131072, "output": 8192, "efforts": ["low", "high"] }
+            ]
+          }
+        }
+      }
+    }
+  ],
+  "providers": {
+    "llama-swap": { "package": "llama-claw", "settings": { "baseURL": "http://127.0.0.1:9930/v1" } }
+  }
+}
+```
+
+The plugin rewrites the provider record's `package` to its own language
+entrypoint (`languagePackage` option — default the bare `"llama-claw"` name;
+in the Nix store it must be a `file://…/src/index.ts` URL) and its `baseURL`.
+
+Plugin options: see `src/types.ts` (`PluginOptions` / `ServerOptions`).
+NixOS deployment: `~/Projects/NIXOS` `modules/llm/opencode/llama-claw.nix`.
+
+## Endpoints supported (what OpenCode can actually consume)
+
+- **Chat completions** — text, **images** (native `image_url`), **audio**
+  (`input_audio`, llama.cpp sniffs the bytes), tool calling, reasoning
+  streams, `#variant` effort ladders via `reasoningEffort` +
+  `chat_template_kwargs.enable_thinking`.
+- llama-swap selector/profile models inherit capabilities from their first
+  loadable target; non-chat entries (whisper STT, TTS) are filtered from the
+  catalog.
+- Embeddings / STT / TTS / rerank: OpenCode 2.4.6 has **no runtime callers**
+  for these kinds (model-resolver routes language/decision/image only), so
+  there is nothing to wire — see `DESIGN.md`.
+
+## Verify loop
+
+```bash
+bun test                 # mapping + audio lowering against live fixtures
+bun run check            # tsc --noEmit
+./scripts/e2e-serve.sh   # boots `opencode serve` with llama-claw wired in,
+                         # checks catalog/extraModels against live llama-swap;
+                         # KEEP=1 keeps the server and prints auth
+```
