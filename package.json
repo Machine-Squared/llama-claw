@@ -1,0 +1,36 @@
+{
+  "name": "llama-claw",
+  "version": "0.1.0",
+  "description": "OpenCode provider + discovery plugin for llama-swap: live model catalog, llama.cpp multimodal lowering (audio/video), and llama-swap admin endpoints.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./plugin": "./src/plugin.ts",
+    "./provider": "./src/provider.ts",
+    "./providers/openai-compatible": "./src/provider.ts",
+    "./providers/decision": "./src/kinds.ts",
+    "./providers/embeddings": "./src/embeddings.ts",
+    "./providers/images": "./src/images.ts",
+    "./providers/speech": "./src/speech.ts",
+    "./providers/transcription": "./src/transcription.ts",
+    "./mapping": "./src/mapping.ts",
+    "./discover": "./src/discover.ts",
+    "./package.json": "./package.json"
+  },
+  "files": ["src"],
+  "scripts": {
+    "check": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "peerDependencies": {
+    "@opencode/ai": ">=2.4.6",
+    "@opencode/plugin": ">=2.4.6"
+  },
+  "devDependencies": {
+    "@opencode/ai": "2.4.6",
+    "@opencode/plugin": "2.4.6",
+    "@types/bun": "^1.4.5",
+    "typescript": "^5.6.0"
+  }
+}

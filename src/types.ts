@@ -1,0 +1,143 @@
+/**
+ * Shared types. Pure module — no runtime imports from OpenCode (the plugin
+ * runtime only allows `effect` and `@opencode/plugin` as bare specifiers, and
+ * this file is imported by the plugin; only `import type` is safe here).
+ */
+
+/** One entry of llama-swap's `GET /v1/models` response (OpenRouter-style). */
+export interface LlamaSwapModel {
+  id: string
+  object?: string
+  created?: number
+  owned_by?: string
+  name?: string
+  description?: string
+  architecture?: {
+    modality?: string
+    input_modalities?: string[]
+    output_modalities?: string[]
+  }
+  /** e.g. { function_calling: true, vision: true, audio_transcriptions: true } */
+  capabilities?: Record<string, boolean>
+  /** e.g. ["tools", "tool_choice", "response_format", "structured_output"] */
+  supported_parameters?: string[]
+  context_length?: number | null
+  meta?: {
+    llamaswap?: {
+      /** "model" for real models, "selector" for virtual router models. */
+      type?: string
+      quant?: string
+      upstream?: string
+      max_input_tokens?: number
+      max_output_tokens?: number
+      /** selector: ordered target model ids */
+      targets?: string[]
+      /** selector: routing strategy, e.g. "warm", "lru" */
+      strategy?: string
+      [key: string]: unknown
+    }
+    n_ctx?: number
+    [key: string]: unknown
+  }
+  status?: {
+    value?: "loaded" | "unloaded" | string
+    not_loaded_reason?: string
+    [key: string]: unknown
+  }
+  [key: string]: unknown
+}
+
+/** One entry of `GET /running`. */
+export interface LlamaSwapRunning {
+  model?: string
+  name?: string
+  state?: string
+  proxy?: string
+  ttl?: number
+  [key: string]: unknown
+}
+
+/** Fields of `Model.Info` this package manages. Structural subset. */
+export interface ModelSpec {
+  name: string
+  type?: string
+  capabilities: {
+    tools: boolean
+    input: string[]
+    output: string[]
+    temperature?: boolean
+  }
+  limit: { context: number; input?: number; output: number }
+  compatibility?: Record<string, unknown>
+  status?: "alpha" | "beta" | "deprecated" | "active"
+  enabled: boolean
+}
+
+/** What a mapped model becomes in OpenCode. */
+export interface MappedModel {
+  id: string
+  spec: ModelSpec
+  /** llama-swap virtual selector models route to `targets` instead of a GGUF. */
+  selector?: { targets: string[]; strategy?: string }
+}
+
+/** Per-server options a user may attach to a provider or to the plugin. */
+export interface ServerOptions {
+  /** llama-swap base URL, with or without a trailing /v1. */
+  baseURL: string
+  /** Extra headers for admin/OpenAI requests (auth proxies etc). */
+  headers?: Record<string, string>
+  /**
+   * Declare audio input modality for models that advertise it. Requires a
+   * language package that can lower audio (llama-claw's own). Defaults to
+   * true when `languagePackage` is llama-claw's, false for stock providers.
+   */
+  audioInput?: boolean
+  /**
+   * Declare video input modality. Same rule as audio: OpenCode's attachment
+   * gate strips video unless the language route is one of its native video
+   * APIs or the model declares the modality — and the stock openai-compatible
+   * route silently drops video regardless. Defaults to true only when
+   * `languagePackage` is llama-claw's own.
+   */
+  videoInput?: boolean
+  /** Include llama-swap selector virtual models in the catalog. Default true. */
+  includeSelectors?: boolean
+  /** Display name for auto-created provider records. Default the provider id. */
+  displayName?: string
+  /** Fallback context window when llama-swap reports none. Default 8192. */
+  defaultContext?: number
+  /** Fallback output window. Default 4096. */
+  defaultOutput?: number
+}
+
+/** Plugin-level options (opencode.json `plugins[].options`). */
+export interface PluginOptions extends ServerOptions {
+  /**
+   * Provider records whose `package` contains this string are treated as
+   * llama-swap servers (their settings.baseURL is probed, their catalog is
+   * injected). Default "llama-claw".
+   */
+  matchPackage?: string
+  /** Provider ids to manage explicitly, keyed by provider id. */
+  servers?: Record<string, Omit<ServerOptions, "audioInput"> & { audioInput?: boolean }>
+  /** Poll interval in ms for model list refresh. Default 30000. */
+  refreshMs?: number
+  /**
+   * Package the language route is rewritten to. Default
+   * "@opencode/ai/providers/openai-compatible" until llama-claw ships its
+   * own audio-aware language package.
+   */
+  languagePackage?: string
+}
+
+export const DEFAULTS = {
+  baseURL: "http://127.0.0.1:9930/v1",
+  matchPackage: "llama-claw",
+  refreshMs: 30_000,
+  videoInput: false,
+  includeSelectors: true,
+  defaultContext: 8192,
+  defaultOutput: 4096,
+  languagePackage: "@opencode/ai/providers/openai-compatible",
+} as const
