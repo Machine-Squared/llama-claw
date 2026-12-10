@@ -43,6 +43,7 @@ cd llama-claw && bun install
         "servers": {
           "llama-swap": {
             "baseURL": "http://127.0.0.1:9930/v1",
+            "apiKey": "{file:/home/me/.config/opencode/secrets/llama-swap-key}",
             "audioInput": true,          // default true when routing through llama-claw
             "extraModels": [             // optional: authoritative overrides / offline catalog
               { "id": "my-model", "context": 131072, "output": 8192, "efforts": ["low", "high"] }
@@ -53,14 +54,36 @@ cd llama-claw && bun install
     }
   ],
   "providers": {
-    "llama-swap": { "package": "llama-claw", "settings": { "baseURL": "http://127.0.0.1:9930/v1" } }
+    "llama-swap": {
+      "package": "@machine-squared/llama-claw",
+      "settings": { "baseURL": "http://127.0.0.1:9930/v1", "apiKey": "…" }
+    }
   }
 }
 ```
 
 The plugin rewrites the provider record's `package` to its own language
-entrypoint (`languagePackage` option — default the bare `"llama-claw"` name;
-in the Nix store it must be a `file://…/src/index.ts` URL) and its `baseURL`.
+entrypoint (`languagePackage` option — default `@machine-squared/llama-claw`;
+for a dev checkout use `file:///path/to/llama-claw/src/index.ts`) and its
+`baseURL`. Note: core re-applies the package declared in config *after* all
+plugin transforms, so declare the real entry in `providers.<id>.package` —
+a bare marker there gets npm-installed verbatim and fails.
+
+### Auth (llama-swap `apiKeys`)
+
+Set `apiKey` to the raw key or the `"{file:/absolute/path}"` indirection —
+on the provider `settings` and/or the plugin `servers.<id>` option (provider
+settings win). It goes out as `Authorization: Bearer <key>` on every request,
+discovery included; `false` (or absent) means keyless. Placeholder junk a
+printed key leaves (`"."`, `"<redacted>"`) is treated as no key.
+
+The key deliberately does *not* go through OpenCode's stock apiKey auth:
+core drives requests with its own bundled copy of `@opencode/ai`, and the
+`Secret` class our build creates is a different class over there — core's
+guard rejects it as the printed placeholder before any I/O. So at request
+time the key is rewritten into a plain `authorization` header with
+`apiKey: false` (auth source `none`); plain strings are the only credential
+shape that survives the copy boundary.
 
 Plugin options: see `src/types.ts` (`PluginOptions` / `ServerOptions`).
 NixOS deployment: `~/Projects/NIXOS` `modules/llm/opencode/llama-claw.nix`.
