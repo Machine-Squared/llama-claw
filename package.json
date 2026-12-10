@@ -1,5 +1,5 @@
 {
-  "name": "llama-claw",
+  "name": "@machine-squared/llama-claw",
   "version": "0.1.0",
   "description": "OpenCode provider + discovery plugin for llama-swap: live model catalog, llama.cpp multimodal lowering (audio/video), and llama-swap admin endpoints.",
   "type": "module",
