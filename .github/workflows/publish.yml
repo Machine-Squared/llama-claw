@@ -1,0 +1,34 @@
+name: Publish
+
+# Publishes to npm via OIDC trusted publishing (no stored token):
+#   npm trust github @machine-squared/llama-claw \
+#     --file .github/workflows/publish.yml \
+#     --repo Machine-Squared/llama-claw --allow-publish
+# Trigger: publish a GitHub Release (or `gh release create vX.Y.Z`).
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write # OIDC token for npm trusted publishing + provenance
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - run: bun install --frozen-lockfile
+      - run: bun run check
+      - run: bun test
+      - uses: actions/setup-node@v4
+        with:
+          node-version: lts/*
+      - run: npm publish --access public
+        env:
+          # Trusted publishing: npm exchanges the OIDC token for an ephemeral
+          # publish credential. No NPM_TOKEN exists or is needed.
+          NPM_CONFIG_PROVENANCE: "true"
