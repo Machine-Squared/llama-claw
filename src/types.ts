@@ -194,8 +194,9 @@ export interface PluginOptions extends ServerOptions {
   refreshMs?: number
   /**
    * Package the language route is rewritten to. Default
-   * "@opencode/ai/providers/openai-compatible" until llama-claw ships its
-   * own audio-aware language package.
+   * "@machine-squared/llama-claw" — the published package, whose root entry
+   * exports `model(modelID, settings)` (audio-aware lowering + llama.cpp
+   * defaults). Override to "file:///path/to/llama-claw" for dev checkout.
    */
   languagePackage?: string
 }
@@ -208,5 +209,5 @@ export const DEFAULTS = {
   includeSelectors: true,
   defaultContext: 8192,
   defaultOutput: 4096,
-  languagePackage: "llama-claw",
+  languagePackage: "@machine-squared/llama-claw",
 } as const
