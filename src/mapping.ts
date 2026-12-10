@@ -2,7 +2,7 @@
  * Pure mapping: llama-swap /v1/models entries -> OpenCode Model.Info specs.
  * No I/O, no OpenCode imports — unit-testable against recorded fixtures.
  */
-import type { LlamaSwapModel, LlamaSwapRunning, MappedModel, ModelSpec, ServerOptions } from "./types.ts"
+import type { LlamaSwapModel, LlamaSwapReasoning, LlamaSwapRunning, MappedModel, ModelSpec, ServerOptions } from "./types.ts"
 import { DEFAULTS } from "./types.ts"
 
 /** llama-swap modality token -> OpenCode capability token (undefined = drop). */
@@ -110,6 +110,12 @@ function mapOne(model: LlamaSwapModel, ctx: MapContext): MappedModel | null {
     // (OpenAI convention), not the model's release date — it changes on every
     // poll, so it must never enter the spec or the catalog hash.
   }
+  if (typeof ls?.input_limit === "number" && ls.input_limit > 0) {
+    // prompt room (compaction point) the server knows about but cannot put in
+    // `context_length` — tiered servers reserve thinking + answer headroom
+    spec.limit.input = ls.input_limit
+  }
+  applyReasoning(spec, ls?.reasoning)
   const entry: MappedModel = { id: model.id, spec }
   if (ls?.type === "selector" && Array.isArray(ls.targets)) {
     entry.selector = { targets: ls.targets, strategy: ls.strategy }
@@ -172,6 +178,34 @@ function buildVariants(efforts: string[], thinking: boolean): NonNullable<ModelS
     })
   }
   return variants
+}
+
+/**
+ * Apply the server's `meta.llamaswap.reasoning` block (declared in the
+ * llama-swap config, passed through verbatim — the config is the single
+ * source of truth for the effort ladder, exactly like the
+ * opencode-models-discovery convention):
+ *   - `supported: false`  — thinking is forced off server-side: no variants,
+ *     the model stays a plain chat model.
+ *   - `efforts`           — one `#<id>` variant per level the chat template
+ *     accepts, plus the `#noreasoning` escape; empty = always-thinking or
+ *     never-thinking, either way no selectable levels.
+ *   - `default`           — the model's default effort, sent as
+ *     `settings.reasoningEffort` when no `#variant` is chosen ("none" = the
+ *     template's non-thinking mode).
+ * `extraModels` entries layer ON TOP (they may override the ladder again).
+ */
+export function applyReasoning(spec: ModelSpec, reasoning: LlamaSwapReasoning | undefined): void {
+  if (reasoning === undefined || reasoning === null || typeof reasoning !== "object") return
+  const efforts = (Array.isArray(reasoning.efforts) ? reasoning.efforts : []).filter(
+    (e): e is string => typeof e === "string" && e.length > 0,
+  )
+  if (reasoning.supported !== false && efforts.length > 0) {
+    spec.variants = buildVariants(efforts, true)
+  }
+  if (typeof reasoning.default === "string" && reasoning.default.length > 0) {
+    spec.settings = { ...spec.settings, reasoningEffort: reasoning.default }
+  }
 }
 
 function shallowBodyMerge(

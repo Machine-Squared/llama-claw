@@ -131,3 +131,109 @@ test("extraModels patch discovered + synthesize missing", () => {
   expect(ghost.spec.limit).toEqual({ context: 4096, input: 4096, output: 512 })
   expect(ghost.spec.variants?.map((v) => v.id)).toEqual(["noreasoning"]) // thinking default on
 })
+
+// ---------------------------------------------------------------------------
+// meta.llamaswap.reasoning (NixOS exposes it from the model spec)
+// ---------------------------------------------------------------------------
+
+const chatWithMeta = (llamaswap: Record<string, unknown>) => ({
+  id: "m",
+  name: "M",
+  architecture: { modality: "text->text", input_modalities: ["text"], output_modalities: ["text"] },
+  capabilities: { function_calling: true },
+  context_length: 262144,
+  meta: { llamaswap },
+})
+
+test("reasoning metadata builds the effort ladder + noreasoning escape", () => {
+  const mapped = mapModels(
+    [chatWithMeta({ type: "model", reasoning: { supported: true, efforts: ["low", "medium", "xhigh"], default: "medium" } }) as any],
+    [],
+    base,
+  )
+  const spec = mapped[0]!.spec
+  expect(spec.variants?.map((v) => v.id)).toEqual(["low", "medium", "xhigh", "noreasoning"])
+  expect(spec.variants?.[0]!.settings).toEqual({ reasoningEffort: "low" })
+  expect(spec.variants?.[3]!.body).toEqual({ chat_template_kwargs: { enable_thinking: false } })
+  expect(spec.settings).toEqual({ reasoningEffort: "medium" })
+})
+
+test("reasoning.supported=false suppresses variants (voice, no-thinking audio)", () => {
+  const mapped = mapModels(
+    [chatWithMeta({ type: "model", reasoning: { supported: false, efforts: ["low", "medium", "high"], default: "none" } }) as any],
+    [],
+    base,
+  )
+  const spec = mapped[0]!.spec
+  expect(spec.variants ?? []).toEqual([])
+  expect(spec.settings).toEqual({ reasoningEffort: "none" })
+})
+
+test("always-thinking model (efforts []) gets no variants but keeps its default", () => {
+  const mapped = mapModels(
+    [chatWithMeta({ type: "model", reasoning: { supported: true, efforts: [], default: "medium" } }) as any],
+    [],
+    base,
+  )
+  const spec = mapped[0]!.spec
+  expect(spec.variants ?? []).toEqual([])
+  expect(spec.settings).toEqual({ reasoningEffort: "medium" })
+})
+
+test("input_limit becomes limit.input; absent leaves it unset", () => {
+  const [withLimit, without] = mapModels(
+    [
+      chatWithMeta({ type: "model", input_limit: 240144, reasoning: { supported: true, efforts: ["low"], default: "low" } }) as any,
+      {
+        id: "m2",
+        name: "M2",
+        architecture: { modality: "text->text", input_modalities: ["text"], output_modalities: ["text"] },
+        capabilities: { function_calling: true },
+        meta: { llamaswap: { type: "model", max_input_tokens: 131072 } },
+      } as any,
+    ],
+    [],
+    base,
+  )
+  expect(withLimit!.spec.limit).toEqual({ context: 262144, input: 240144, output: expect.any(Number) })
+  expect(without!.spec.limit.input).toBeUndefined()
+  expect(without!.spec.limit.context).toBe(131072) // meta fallback, no capabilities
+})
+
+test("selector metadata carries reasoning + limits; caps still inherit from targets", () => {
+  const models = [
+    chatWithMeta({ type: "model", max_output_tokens: 32768 }) as any,
+    {
+      id: "coder",
+      name: "Coder",
+      meta: {
+        llamaswap: {
+          type: "selector",
+          strategy: "warm",
+          targets: ["m"],
+          max_input_tokens: 131072,
+          max_output_tokens: 32768,
+          input_limit: 124518,
+          reasoning: { supported: true, efforts: ["low", "medium", "xhigh"], default: "medium" },
+        },
+      },
+    } as any,
+  ]
+  const mapped = mapModels(models, [], base)
+  const sel = mapped.find((m) => m.id === "coder")!
+  expect(sel.selector).toBeDefined()
+  expect(sel.spec.variants?.map((v) => v.id)).toEqual(["low", "medium", "xhigh", "noreasoning"])
+  expect(sel.spec.limit).toEqual({ context: 131072, input: 124518, output: 32768 })
+  expect(sel.spec.capabilities.tools).toBe(true) // inherited from target "m"
+  expect(sel.spec.settings).toEqual({ reasoningEffort: "medium" })
+})
+
+test("extraModels still win over server-declared reasoning", () => {
+  const mapped = mapModels(
+    [chatWithMeta({ type: "model", reasoning: { supported: true, efforts: ["low", "medium", "high"], default: "medium" } }) as any],
+    [],
+    { ...base, extraModels: [{ id: "m", efforts: ["low", "xhigh"] }] } as any,
+  )
+  const spec = mapped[0]!.spec
+  expect(spec.variants?.map((v) => v.id)).toEqual(["low", "xhigh", "noreasoning"]) // hadThinking -> escape kept
+})

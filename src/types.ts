@@ -30,6 +30,21 @@ export interface LlamaSwapModel {
       upstream?: string
       max_input_tokens?: number
       max_output_tokens?: number
+      /**
+       * Prompt room (OpenCode's compaction point) when it is smaller than
+       * max_input_tokens — e.g. tiered servers that reserve thinking + answer
+       * headroom inside the context window.
+       */
+      input_limit?: number
+      /**
+       * Reasoning ladder declared in the llama-swap config (`metadata.
+       * reasoning`, served verbatim here). `efforts` are the levels the chat
+       * template accepts (one `#<id>` variant each); `default` is the model's
+       * default level ("none" = thinking off via enable_thinking=false);
+       * `supported: false` = thinking is forced off server-side (suppresses
+       * variants entirely).
+       */
+      reasoning?: LlamaSwapReasoning
       /** selector: ordered target model ids */
       targets?: string[]
       /** selector: routing strategy, e.g. "warm", "lru" */
@@ -71,9 +86,9 @@ export interface ModelSpec {
   compatibility?: Record<string, unknown>
   status?: "alpha" | "beta" | "deprecated" | "active"
   enabled: boolean
-  /** Reasoning-effort variants (from `extraModels.efforts`). */
+  /** Reasoning-effort variants (from `meta.llamaswap.reasoning` or `extraModels.efforts`). */
   variants?: Array<{ id: string; settings?: Record<string, unknown>; body?: Record<string, unknown> }>
-  /** Default request settings (e.g. reasoningEffort), merged by extraModels. */
+  /** Default request settings (e.g. reasoningEffort), from the server's reasoning.default or extraModels. */
   settings?: Record<string, unknown>
   /** Raw request-body patches (e.g. chat_template_kwargs), merged by extraModels. */
   body?: Record<string, unknown>
@@ -102,6 +117,13 @@ export interface ExtraModel {
   settings?: Record<string, unknown>
   body?: Record<string, unknown>
   compatibility?: Record<string, unknown>
+}
+
+/** The `meta.llamaswap.reasoning` block (llama-swap config `metadata.reasoning`). */
+export interface LlamaSwapReasoning {
+  supported?: boolean
+  efforts?: string[]
+  default?: string
 }
 
 /** What a mapped model becomes in OpenCode. */

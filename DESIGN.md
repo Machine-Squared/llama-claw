@@ -69,10 +69,17 @@ Discovery (never starts models):
 - `GET /v1/models` — OpenRouter-standard catalog: `id`, `name`,
   `architecture.{input_modalities,output_modalities,modality}`, `capabilities`
   (`function_calling`, `vision`, `audio_transcriptions`), `supported_parameters`,
-  `context_length`, `meta.llamaswap.{max_input_tokens,max_output_tokens,quant,type,
-  upstream}`, `meta.n_ctx`, `status.value` (`loaded`|`unloaded`).
+  `context_length`, `meta.llamaswap.{max_input_tokens,max_output_tokens,input_limit,quant,type,
+  upstream,reasoning}`, `meta.n_ctx`, `status.value` (`loaded`|`unloaded`).
+  `meta.llamaswap.reasoning` (NixOS declares it from the model spec: config
+  `metadata.reasoning` = `{supported, efforts[], default}`) is the effort
+  ladder: one `#<id>` variant per level the chat template accepts, plus the
+  `#noreasoning` escape; `supported: false` or empty `efforts` = no variants.
   `meta.llamaswap.type: "selector"` = virtual model with `targets[]`, `strategy`
   (warm/fallback); null architecture/capabilities → inherit from targets (conservative).
+  NixOS also gives selectors a `metadata` block (`max_input_tokens` is their
+  only context-window channel — llama-swap v280 renders no capabilities for
+  selectors), so they discover with real limits and ladders without extraModels.
 - `GET /running` — `[{model, state, proxy, ttl, name, description}]`.
 - `GET /health`, `GET /api/version` `{version, commit, build_date}`.
 - `GET /props` — **autoloads** unless `?autoload=false` when a local model is not
@@ -125,6 +132,8 @@ plugin (src/plugin.ts)                     provider pkgs (src/provider.ts, src/k
 |---|---|
 | `id` / `name` | `modelID`/`id`, `name` (default id) |
 | `context_length` (or live `/props n_ctx` for active model; `meta.llamaswap.max_input_tokens`) | `limit.context`, `limit.input` |
+| `meta.llamaswap.input_limit` (prompt room: tiered servers reserve thinking + answer headroom) | `limit.input` (wins over the context fallback) |
+| `meta.llamaswap.reasoning.{supported,efforts,default}` | `variants` (+ `#noreasoning` escape), `settings.reasoningEffort`; `extraModels` may override again |
 | `meta.llamaswap.max_output_tokens` (fallback 8192, clamp < context) | `limit.output` |
 | `capabilities.function_calling` (or selector-target min) | `capabilities.tools` |
 | `architecture.input_modalities` → `["text","image","audio","video"]` | `capabilities.input` |
