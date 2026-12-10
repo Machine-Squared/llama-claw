@@ -13,25 +13,41 @@ SERVE_PORT=${SERVE_PORT:-19230}
 SWAP_URL=${SWAP_URL:-http://127.0.0.1:9930/v1}
 PROVIDER=${PROVIDER:-llama-swap}
 # LC_DIR: package directory to load (store path for the Nix-deployed layout);
-# default: the dev repo. When set, requests also route through it (the bare
-# "llama-claw" name would resolve to the dev repo via cwd otherwise).
+# default: the dev repo. The language package is always pinned to a file://
+# path: DEFAULTS.languagePackage is the npm name (@machine-squared/llama-claw),
+# which would fetch the PUBLISHED package — e2e must route through this tree.
 LC_DIR=${LC_DIR:-$REPO}
-LC_LANG=""
-[ "$LC_DIR" = "$REPO" ] || LC_LANG=', "languagePackage": "file://'"$LC_DIR"'/src/index.ts"'
+LC_LANG=', "languagePackage": "file://'"$LC_DIR"'/src/index.ts"'
+# SWAP_KEY: bearer token the (mock) server demands; exercises discovery+chat auth.
+SWAP_KEY=${SWAP_KEY:-}
+KEY_OPT=""
+KEY_SET=""
+if [ -n "$SWAP_KEY" ]; then
+  KEY_OPT=', "apiKey": "'"$SWAP_KEY"'"'
+  KEY_SET=', "apiKey": "'"$SWAP_KEY"'"'
+fi
 
 mkdir -p "$CFG/opencode"
 rm -f "$CFG/opencode/opencode.json"
+# The provider package in config is authoritative: core's ConfigProviderPlugin
+# re-applies it after every plugin transform, so "llama-claw" markers left in
+# config are npm-installed verbatim and fail. Declare the real entry here
+# (production does the same with "@machine-squared/llama-claw"). The plugin's
+# own rewrite still sets it on plugin-created records + catalog models.
+# auto-compaction off: core's compaction crashes on small-context models
+# (summary decode InvalidType) and the e2e prompts never need it.
 cat > "$CFG/opencode/opencode.json" <<EOF
 {
   "\$schema": "https://opencode.ai/config.json",
+  "compaction": { "auto": false },
   "plugins": [
-    { "package": "file://$LC_DIR", "options": { "refreshMs": 5000$LC_LANG, "servers": { "$PROVIDER": { "baseURL": "$SWAP_URL", "extraModels": [ { "id": "e2e-ghost", "name": "E2E Ghost", "context": 32768, "input": 30000, "output": 4096, "efforts": ["low", "high"], "settings": { "reasoningEffort": "medium" } } ] } } } }
+    { "package": "file://$LC_DIR", "options": { "refreshMs": 5000$LC_LANG, "servers": { "$PROVIDER": { "baseURL": "$SWAP_URL"$KEY_OPT, "extraModels": [ { "id": "e2e-ghost", "name": "E2E Ghost", "context": 32768, "input": 30000, "output": 4096, "efforts": ["low", "high"], "settings": { "reasoningEffort": "medium" } } ] } } } }
   ],
   "providers": {
     "$PROVIDER": {
       "name": "llama-swap",
-      "package": "llama-claw",
-      "settings": { "baseURL": "$SWAP_URL" }
+      "package": "file://$LC_DIR/src/index.ts",
+      "settings": { "baseURL": "$SWAP_URL"$KEY_SET }
     }
   }
 }
@@ -40,7 +56,11 @@ echo "config: $CFG/opencode/opencode.json"
 
 mkdir -p "$(dirname "$LOG")"
 rm -f "$LOG"
-setsid env XDG_CONFIG_HOME="$CFG" HOME="${HOME:-/home/melody}" LLAMA_CLAW_DEBUG="${LLAMA_CLAW_DEBUG:-/tmp/opencode/llama-claw-e2e/plugin.log}" \
+# Isolate data+state too: the shared ~/.local/share/opencode holds real
+# credentials (opencode.db) which would override settings.apiKey via core's
+# nativeCredentialSettings, and real sessions. E2E must run hermetically.
+mkdir -p "$CFG/data" "$CFG/state"
+setsid env XDG_CONFIG_HOME="$CFG" XDG_DATA_HOME="$CFG/data" XDG_STATE_HOME="$CFG/state" HOME="${HOME:-/home/melody}" LLAMA_CLAW_DEBUG="${LLAMA_CLAW_DEBUG:-/tmp/opencode/llama-claw-e2e/plugin.log}" \
   opencode serve --port "$SERVE_PORT" --log-level info >"$LOG" 2>&1 < /dev/null &
 SERVE_PID=$!
 trap 'kill "$SERVE_PID" 2>/dev/null || true' EXIT
