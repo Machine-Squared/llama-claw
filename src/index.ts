@@ -2,10 +2,16 @@
  * llama-claw: OpenCode provider + discovery plugin for llama-swap.
  *
  * Plugin usage (opencode.json "plugins" array):
- *   { "package": "file:///…/llama-claw", "options": { … } }
+ *   { "package": "@machine-squared/llama-claw", "options": { … } }
  *
  * Provider entry (opencode.json "providers"):
- *   "llama-swap": { "package": "llama-claw", "settings": { "baseURL": "http://127.0.0.1:9930/v1" } }
+ *   "llama-swap": {
+ *     "package": "@machine-squared/llama-claw",
+ *     "settings": { "baseURL": "http://127.0.0.1:9930/v1", "apiKey": "{file:/run/secrets/llama-swap-key}" }
+ *   }
+ *
+ * llama-swap `apiKeys` auth: the key (literal or `{file:...}`) is sent as
+ * `Authorization: Bearer <key>` on discovery AND chat requests.
  *
  * One module, two roles:
  * - default export: the discovery plugin (catalog injection + polling).
@@ -21,6 +27,7 @@
 export { default } from "./plugin.ts"
 
 import { appendFileSync } from "node:fs"
+import { resolveApiKey } from "./auth.ts"
 import { audioInstaller, stockLoadError, stockModel } from "./ai-load.ts"
 
 // ---------------------------------------------------------------------------
@@ -124,7 +131,16 @@ function wrapDeep(value: any, ourSymbol: symbol, seen = new WeakSet<object>(), d
       const handler: ProxyHandler<Fn> = {
         apply(target, thisArg, args) {
           rebrandArgs(args, ourSymbol)
-          return Reflect.apply(target, thisArg, args)
+          try {
+            return Reflect.apply(target, thisArg, args)
+          } catch (e) {
+            // Surface which protocol entry point threw what — core's error
+            // surface flattens it to "Schema validation failed" otherwise.
+            debugLog(
+              `protocol throw${(e as Error)?.stack ? ":\n" + (e as Error).stack : ": " + String(e)}`.slice(0, 4000),
+            )
+            throw e
+          }
         },
       }
       const wrapper: Fn = new Proxy(current as Fn, handler)
@@ -155,22 +171,41 @@ function bridgeRecord(record: Rec, ourSymbol: symbol): void {
 }
 
 /**
- * Sanitize request settings for the stock OpenAI-compatible factory:
- * llama-swap endpoints are unauthenticated, and OpenCode sometimes hands a
- * placeholder `apiKey` down the provider settings (e.g. "." or a printed
- * secret). Stock auth would send it as Bearer and OpenCode's own guard then
- * rejects the printed-key placeholder, so we disable key auth for anything
- * that is clearly not a real credential. A real user-configured key passes
- * through untouched.
+ * Normalize the `apiKey` in settings handed to the stock OpenAI-compatible
+ * factory:
+ *  - `"{file:/abs/path}"` (OpenCode resolves config text at load, but provider
+ *    records built without that pass can still carry the token) → file content,
+ *  - a real key → moved into a plain `authorization: Bearer <key>` request
+ *    header and `apiKey` set to `false`,
+ *  - placeholder junk a printed key leaves (`"."`, `"<redacted>"`) → `false`,
+ *    so stock auth sends no credential instead of OpenCode's own guard
+ *    rejecting the placeholder ("Failed to resolve auth config: ...").
+ *
+ * Why the header dance: OpenCode's core carries its OWN copy of @opencode/ai
+ * and drives requests with it (route/client.ts `resolve(api.auth, ...)`). The
+ * `Secret` class our stock build puts on the auth source is a different class
+ * in that other copy, so core's `keyed()` guard (`key instanceof Secret`)
+ * rejects it with the printed-placeholder error before any I/O — any Secret
+ * crossing the copy boundary is dead on arrival. `settings.apiKey = false`
+ * makes the auth source pure data (`none`), and `http.headers` is plain
+ * strings the executor sends verbatim — the only shape that survives copies.
+ *
+ * Non-string truthy values (Effect `Config`/`Redacted` credentials) pass
+ * through untouched — our copy's keySource unwraps those itself.
  */
 // oxlint-disable-next-line typescript-eslint/no-explicit-any
 function sanitizeSettings(settings: any): any {
   if (!settings || typeof settings !== "object") return settings
-  const key = settings.apiKey
-  if (typeof key === "string" && (key === "" || key === "." || key.includes("<redacted>"))) {
-    return { ...settings, apiKey: false }
-  }
-  return settings
+  const value = settings.apiKey
+  // Unconfigured: llama-swap is unauthenticated unless it says otherwise, and
+  // stock auth would otherwise demand a credential ("Missing auth credential:
+  // apiKey") because openai-compatible declares a key auth with no env vars.
+  if (value === undefined) return { ...settings, apiKey: false }
+  if (typeof value !== "string" && value !== false) return settings
+  const key = resolveApiKey(value)
+  if (key === false || key === undefined) return { ...settings, apiKey: false }
+  const headers = { ...(settings.headers ?? {}), authorization: `Bearer ${key}` }
+  return { ...settings, apiKey: false, headers }
 }
 
 /**

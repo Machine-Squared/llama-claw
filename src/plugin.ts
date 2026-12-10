@@ -12,6 +12,7 @@
  */
 import { Plugin } from "@opencode/plugin"
 import { appendFileSync } from "node:fs"
+import { authHeaders, firstApiKey, isPlaceholderKey, resolveApiKey } from "./auth.ts"
 import { preloadAI } from "./ai-load.ts"
 import { catalogHash, mapModels } from "./mapping.ts"
 import { fetchModels, fetchRunning, normalizeBaseURL } from "./discover.ts"
@@ -32,6 +33,10 @@ interface ServerState {
   providerID: string
   baseURL: string
   options: ServerOptions & { languagePackage: string }
+  /** resolved llama-swap key: string = Bearer token, false = explicitly keyless, undefined = none configured */
+  apiKey?: string | false
+  /** the raw configured value (may still be a `{file:...}` token) — written into provider settings so the chat route carries the same key */
+  apiKeyRaw?: string | false
   /** last successfully mapped catalog; undefined until first probe succeeds */
   specs?: MappedModel[]
   hash?: string
@@ -104,7 +109,8 @@ function ensureState(
 ): ServerState | undefined {
   const existing = runtime.servers.get(providerID)
   if (existing) return existing
-  const resolved = resolveOptions(providerID, editor.get(providerID), opts)
+  const record = editor.get(providerID)
+  const resolved = resolveOptions(providerID, record, opts)
   if (!resolved) return undefined
   const st: ServerState = {
     providerID,
@@ -113,20 +119,57 @@ function ensureState(
     applied: new Set(),
     probing: false,
   }
+  refreshApiKey(st, record, opts)
   runtime.servers.set(providerID, st)
   return st
 }
 
 /**
+ * Re-resolve the llama-swap key for a server. Priority: the provider record's
+ * `settings.apiKey` (the value chat requests use — discovery follows the same
+ * truth), then the plugin's per-server `apiKey`, then the top-level `apiKey`.
+ * Re-run on every fold so a config edit to the key takes effect without a
+ * process restart. Values pass through `resolveApiKey` (`{file:...}` files are
+ * read here for discovery; the provider settings keep the raw token).
+ */
+function refreshApiKey(st: ServerState, record: ReturnType<Editor["get"]> | undefined, opts: PluginOptions): void {
+  const settings = asRecord(record?.provider.settings)
+  const serverOpt = opts.servers?.[st.providerID]?.apiKey
+  const topOpt = opts.apiKey
+  st.apiKey = firstApiKey(
+    resolveApiKey(settings.apiKey),
+    resolveApiKey(serverOpt),
+    resolveApiKey(topOpt),
+  )
+  st.apiKeyRaw = serverOpt !== undefined ? serverOpt : topOpt
+}
+
+/**
  * Rewrite a provider record to route through llama-claw's language package.
- * NOTE: never write `apiKey` here — provider settings live in core state and
- * its snapshot schema rejects non-string apiKey values (breaks /api/model).
- * Placeholder keys are sanitized at request time instead (see src/index.ts).
+ * NOTE: this only holds while the config's provider entry does NOT declare
+ * `package` itself — the core ConfigProviderPlugin transform runs after all
+ * external plugin transforms and re-applies `provider.package = item.package`
+ * on every fold (packages/core/src/config/plugin/provider.ts, overlayProvider).
+ * So the real npm name (or a file:// entry) must live in the config whenever
+ * the provider is config-declared; the rewrite here covers records the plugin
+ * creates itself and marker leftovers config does not pin.
+ * When the plugin knows a configured key but the record's settings carry none
+ * (plugin-declared servers often have no settings yet, or a placeholder a
+ * printed key left behind), the raw token — possibly still a `{file:...}`
+ * indirection, which src/index.ts resolves at request time — is written into
+ * settings so chat requests carry the same Bearer token discovery uses.
+ * Never a resolved secret: the file is read per request, not stored in state.
  */
 // oxlint-disable-next-line typescript-eslint/no-explicit-any
 function rewriteConnection(p: { package: string; settings?: Record<string, any> }, st: ServerState): void {
   p.package = st.options.languagePackage
-  p.settings = { ...(p.settings ?? {}), baseURL: st.baseURL }
+  const settings: Record<string, unknown> = { ...(p.settings ?? {}) }
+  const hasKey = typeof settings.apiKey === "string" && !isPlaceholderKey(settings.apiKey)
+  if (!hasKey && typeof st.apiKeyRaw === "string" && !isPlaceholderKey(st.apiKeyRaw)) {
+    settings.apiKey = st.apiKeyRaw
+  }
+  settings.baseURL = st.baseURL
+  p.settings = settings
 }
 
 /** The transform body, factored out so setup can wrap it in try/catch. */
@@ -144,6 +187,8 @@ function transformInto(
   for (const providerID of Object.keys(opts.servers ?? {})) {
     const st = ensureState(providerID, editor, opts, runtime)
     if (!st) continue
+    // Settings (incl. apiKey) can change between folds; keep discovery in sync.
+    refreshApiKey(st, editor.get(providerID), opts)
     editor.update(providerID, (p) => {
       p.name = p.name == null || p.name === providerID ? st.options.displayName ?? p.name ?? providerID : p.name
       p.activation = "enabled"
@@ -172,10 +217,10 @@ function transformInto(
       applied: new Set(),
       probing: false,
     }
+    refreshApiKey(st, rec, opts)
     runtime.servers.set(providerID, st)
     editor.update(providerID, (p) => {
-      p.package = resolved.languagePackage
-      p.settings = { ...(p.settings ?? {}), baseURL: resolved.baseURL }
+      rewriteConnection(p, st)
     })
     applyToCatalog(editor, st)
     startProbe(ctx, st, runtime, refreshMs)
@@ -198,6 +243,14 @@ function applyToCatalog(editor: Editor, st: ServerState): void {
     editor.models.update(st.providerID, m.id, (model) => {
       const userNamed = existing !== undefined && model.name !== undefined && model.name !== model.id
       const userDisabled = existing !== undefined && existing.get(m.id)?.enabled === false
+      // Route this catalog model through our language package. The provider
+      // record's package is NOT enough: the core config-plugin transform runs
+      // after external transforms and re-applies the config's `package` on
+      // every read (ConfigProviderPlugin.overlayProvider), clobbering our
+      // rewrite. A model-level package wins the merge (`model.package ??
+      // provider.package`) and the config overlay only clears it for models
+      // the user configured explicitly — never for models we discover here.
+      model.package = st.options.languagePackage
       model.name = userNamed ? model.name : m.spec.name
       model.capabilities.tools = m.spec.capabilities.tools
       model.capabilities.input = m.spec.capabilities.input
@@ -232,9 +285,10 @@ function startProbe(ctx: Plugin.Context, st: ServerState, runtime: Runtime, refr
     if (runtime.closed || st.probing) return
     st.probing = true
     try {
+      const headers = authHeaders(st.apiKey, st.options.headers)
       const [models, running] = await Promise.all([
-        fetchModels(st.baseURL, st.options.headers),
-        fetchRunning(st.baseURL, st.options.headers),
+        fetchModels(st.baseURL, headers),
+        fetchRunning(st.baseURL, headers),
       ])
       const specs = mapModels(models, running, st.options)
       const hash = catalogHash(specs)
@@ -247,7 +301,10 @@ function startProbe(ctx: Plugin.Context, st: ServerState, runtime: Runtime, refr
         await ctx.provider.reload()
       }
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
+      let message = error instanceof Error ? error.message : String(error)
+      if (message.includes("401") && st.apiKey === undefined) {
+        message += " — server requires auth; set apiKey (plugin option, servers.<id>.apiKey, or provider settings.apiKey; {file:/abs/path} supported)"
+      }
       if (message !== st.lastError) {
         console.error(`llama-claw: probe failed for ${st.providerID} (${st.baseURL}): ${message}`)
         st.lastError = message

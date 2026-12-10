@@ -141,6 +141,13 @@ export interface ServerOptions {
   /** Extra headers for admin/OpenAI requests (auth proxies etc). */
   headers?: Record<string, string>
   /**
+   * llama-swap API key, sent as `Authorization: Bearer <key>` on discovery
+   * requests (and written into provider settings so chat requests carry it
+   * too). May be the literal key or the `"{file:/absolute/path}"` indirection.
+   * `false` disables key auth explicitly.
+   */
+  apiKey?: string | false
+  /**
    * Declare audio input modality for models that advertise it. Requires a
    * language package that can lower audio (llama-claw's own). Defaults to
    * true when `languagePackage` is llama-claw's, false for stock providers.
