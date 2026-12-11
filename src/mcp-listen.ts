@@ -1,6 +1,9 @@
-// `audio` MCP server: one tool, `listen`, which hands a local audio file to
-// OpenCode as a standard MCP audio content part — OpenCode turns it into
-// model-native audio input for whatever audio-capable model is selected.
+// `audio` MCP server: one tool, `listen`, which normalizes any local audio or
+// video file to 16 kHz mono WAV and returns its path. OpenCode v2.5.1 stubs
+// non-image MCP binary results to disk (tool/mcp.ts only inlines MEDIA_MIMES),
+// so the tool deliberately never returns audio inline; the agent calls the
+// Read tool on the returned path, and core attaches those bytes to the request
+// for audio-capable models (llama-claw's lowering emits OpenAI `input_audio`).
 //
 // Zero dependencies by design: NixOS runs this straight from the flake-input
 // source with no node_modules, via bun (or node >= 23, which strips types).
@@ -11,7 +14,9 @@
 // All the logic lives in ./audio-core.ts; this file is only process plumbing.
 
 import { spawnSync } from "node:child_process"
-import { readFileSync, statSync } from "node:fs"
+import { mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { handleMessage, type Deps, type RpcMessage } from "./audio-core.ts"
 
 function runFfmpeg(args: string[]): Uint8Array {
@@ -46,6 +51,18 @@ function probeDurationSeconds(path: string): number | undefined {
   }
 }
 
+// Scratch home for transcoded wavs. Unique names per call (timestamp +
+// counter) so concurrent listens never clobber each other.
+let saveSeq = 0
+const saveAudio = (basename: string, bytes: Uint8Array): string => {
+  const dir = process.env.LISTEN_SCRATCH_DIR ?? join(tmpdir(), "llama-claw-listen")
+  mkdirSync(dir, { recursive: true })
+  const stem = basename.replace(/\.wav$/, "")
+  const file = join(dir, `${stem}-${Date.now()}-${++saveSeq}.wav`)
+  writeFileSync(file, bytes)
+  return file
+}
+
 const deps: Deps = {
   readFile: (path) => {
     const st = statSync(path)
@@ -55,6 +72,7 @@ const deps: Deps = {
   runFfmpeg,
   env: process.env as Record<string, string | undefined>,
   probeDurationSeconds,
+  saveAudio,
 }
 
 const log = (...a: unknown[]) => process.stderr.write(`[listen] ${a.join(" ")}\n`)

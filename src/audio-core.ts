@@ -2,11 +2,20 @@
 //
 // Deliberately model-agnostic: this server knows nothing about llama-swap,
 // llama.cpp or any particular model. It reads any audio file, normalizes it
-// to the one format every layer accepts (WAV: OpenCode's openai-compatible
-// serialization allows audio/wav + audio/mp3; llama.cpp's miniaudio decodes
+// to the one format every layer accepts (WAV: llama-claw's input_audio
+// lowering emits audio/wav + audio/mp3; llama.cpp's miniaudio decodes
 // wav + mp3 + flac; the intersection that never needs a format claim is wav)
-// and returns it as a standard MCP `audio` content part, which OpenCode turns
-// into model-native audio input for whichever audio-capable model is selected.
+// and returns a PATH for the agent to fetch with OpenCode's Read tool.
+//
+// Why a path and not an MCP `audio` content part: core's MCP tool wrapper
+// (packages/core/src/tool/mcp.ts toContent) only inlines media whose mime is
+// in its MEDIA_MIMES set (png/jpeg/gif/webp/pdf); anything else — audio
+// included — is written to the tool-output dir and replaced with a text
+// stub. The Read tool, by contrast, accepts magic-sniffed audio/video and
+// attaches the bytes as a `file` part inside the tool result, which is the
+// pipe core actually feeds to audio-capable models. So the tool's job is to
+// produce a clean wav on disk and point the model at it; shipping base64
+// through JSON-RPC just to be stubbed out is pure waste.
 //
 // Everything here is testable: file IO and ffmpeg are injected as deps.
 
@@ -21,16 +30,23 @@ export const TOOL_NAME = "listen"
 const KNOWN_PROTOCOLS = ["2024-10-07", "2024-11-05", "2025-03-26", "2025-06-18"]
 const NEWEST_PROTOCOL = "2025-06-18"
 
-// Decoded-file ceiling. Audio arrives as base64 JSON-RPC payloads, which get
-// pasted into model context; a multi-hundred-MB recording is always a mistake.
+// Input-file ceiling. Huge sources are always a mistake, and even the
+// transcoded 16 kHz mono WAV of a very long recording would blow past the
+// Read tool's media ingest cap.
 export const DEFAULT_MAX_BYTES = 24 * 1024 * 1024
 
 // Transcode target: 16 kHz mono s16le WAV. This is the universal front-end of
 // every audio understanding model (Whisper, Qwen-Omni, Gemma audio, FireRed,
 // Voxtral all feed their encoders 16 kHz mono), NOT a model-specific choice,
-// and it keeps base64 payloads small (~2 MB/min). Override via env.
+// and it keeps the file small enough for Read's media ingest cap (~2 MB/min).
+// Override via env.
 export const DEFAULT_SAMPLE_RATE = 16_000
 export const DEFAULT_CHANNELS = 1
+
+// OpenCode's Read tool refuses media files above this size (core
+// read-filesystem.ts MAX_MEDIA_INGEST_BYTES). The instruction we return is
+// useless if Read can't ingest the file, so fail early with a trim hint.
+export const MAX_READ_INGEST_BYTES = 20 * 1024 * 1024
 
 export type AudioFormat = "wav" | "mp3" | "flac" | "ogg" | "m4a" | "aiff" | "unknown"
 
@@ -62,39 +78,15 @@ export function passesThrough(format: AudioFormat): boolean {
   return format === "wav" || format === "mp3"
 }
 
-export function mimeFor(format: AudioFormat): string {
-  switch (format) {
-    case "wav":
-      return "audio/wav"
-    case "mp3":
-      return "audio/mpeg"
-    case "flac":
-      return "audio/flac"
-    case "ogg":
-      return "audio/ogg"
-    case "m4a":
-      return "audio/mp4"
-    case "aiff":
-      return "audio/aiff"
-    default:
-      return `audio/${format}`
-  }
-}
-
 export interface ListenArgs {
   path: string
   start?: number
   duration?: number
 }
 
-export interface AudioResult {
-  ok: boolean
-  mimeType?: string
-  data?: Uint8Array
-  format?: AudioFormat
-  note?: string
-  error?: string
-}
+export type AudioResult =
+  | { ok: true; file: string; format: AudioFormat; note: string }
+  | { ok: false; error: string }
 
 export interface Deps {
   readFile: (path: string) => Uint8Array
@@ -103,6 +95,12 @@ export interface Deps {
   env: Record<string, string | undefined>
   // optional best-effort probe (seconds); undefined on failure
   probeDurationSeconds?: (path: string) => number | undefined
+  /**
+   * Persist normalized bytes and return the final absolute path. The tool
+   * never returns audio inline (core would only stub it to disk anyway), so
+   * a stable path we control is the whole delivery mechanism.
+   */
+  saveAudio: (basename: string, bytes: Uint8Array) => string
 }
 
 export function parseListenArgs(input: unknown): ListenArgs | string {
@@ -132,8 +130,8 @@ export function transcodeArgs(args: ListenArgs, format: AudioFormat, rate: numbe
   return out
 }
 
-// The core of the `listen` tool: sniff, pass through or transcode, return MCP
-// audio payload. Pure given `deps`.
+// The core of the `listen` tool: sniff, pass through or transcode, and
+// produce a Read-able path. Pure given `deps`.
 export function listenOnce(args: ListenArgs, deps: Deps): AudioResult {
   const maxBytes = Number(deps.env.LISTEN_MAX_BYTES ?? DEFAULT_MAX_BYTES)
   const rate = Number(deps.env.LISTEN_SAMPLE_RATE ?? DEFAULT_SAMPLE_RATE)
@@ -156,17 +154,31 @@ export function listenOnce(args: ListenArgs, deps: Deps): AudioResult {
   const wantsTrim = args.start !== undefined || args.duration !== undefined
 
   if (passesThrough(format) && !wantsTrim) {
-    return { ok: true, mimeType: mimeFor(format), data: bytes, format, note: `audio passthrough (${format})` }
+    // The original is already in a format Read + the lowering accept, so hand
+    // its path back untouched — no copy, no transcode, no scratch file.
+    if (bytes.byteLength > MAX_READ_INGEST_BYTES)
+      return {
+        ok: false,
+        error: `file is ${(bytes.byteLength / 1024 / 1024).toFixed(1)} MB, over the ${Math.round(MAX_READ_INGEST_BYTES / 1024 / 1024)} MB the Read tool ingests; call again with start/duration to trim a segment`,
+      }
+    return { ok: true, file: args.path, format, note: `audio passthrough (${format}, Read-ready as-is)` }
   }
 
   const ffmpeg = deps.env.FFMPEG ?? "ffmpeg"
   try {
     const wav = deps.runFfmpeg(transcodeArgs(args, format, rate, channels))
     if (wav.byteLength === 0) throw new Error("ffmpeg produced no output")
+    if (wav.byteLength > MAX_READ_INGEST_BYTES)
+      return {
+        ok: false,
+        error: `normalized WAV is ${(wav.byteLength / 1024 / 1024).toFixed(1)} MB, over the ${Math.round(MAX_READ_INGEST_BYTES / 1024 / 1024)} MB the Read tool ingests; trim with start/duration`,
+      }
+    const stem = baseName(args.path).replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9._-]+/g, "-") || "audio"
+    const file = deps.saveAudio(`${stem}.wav`, wav)
     let note = `transcoded ${format} -> wav ${rate} Hz ${channels} ch${wantsTrim ? " (trimmed)" : ""}`
     const seconds = deps.probeDurationSeconds?.(args.path)
     if (seconds !== undefined && Number.isFinite(seconds)) note += `, source duration ${seconds.toFixed(1)}s`
-    return { ok: true, mimeType: "audio/wav", data: wav, format: "wav", note }
+    return { ok: true, file, format: "wav", note }
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     return {
@@ -174,6 +186,11 @@ export function listenOnce(args: ListenArgs, deps: Deps): AudioResult {
       error: `ffmpeg failed (${msg}); is ffmpeg on PATH or FFMPEG set? (${format} input${wantsTrim ? " needs trimming" : " needs transcoding"})`,
     }
   }
+}
+
+function baseName(path: string): string {
+  const parts = path.split("/")
+  return parts[parts.length - 1] ?? path
 }
 
 // ---- MCP / JSON-RPC plumbing (protocol-shape only, no IO) -------------------
@@ -195,10 +212,11 @@ export interface RpcResponse {
 const TOOL_DEF = {
   name: TOOL_NAME,
   description:
-    "Give the conversation an audio recording to hear: the file is returned as model-native audio input, " +
-    "delivered to whichever audio-capable model is currently selected (this tool is model-agnostic and works " +
-    "with any omni / audio-input model). Path must be absolute; any format ffmpeg can decode is accepted. " +
-    "WAV and MP3 pass through untouched, everything else is transcoded to 16 kHz mono WAV. Optional start and " +
+    "Prepare a local audio or video file so the conversation can hear it: the file is normalized (any format " +
+    "ffmpeg can decode; WAV/MP3 pass through untouched, everything else becomes 16 kHz mono WAV) and the tool " +
+    "returns the path of a Read-able audio file. You MUST then call the Read tool on that exact path — Read " +
+    "attaches the audio to the conversation, which OpenCode delivers as native audio input to the currently " +
+    "selected audio-capable model (this tool is model-agnostic). Path must be absolute. Optional start and " +
     "duration (seconds) trim the audio (which also forces a transcode). Audio is expensive in context: trim " +
     "long recordings to the relevant stretch instead of attaching the whole thing.",
   inputSchema: {
@@ -206,7 +224,7 @@ const TOOL_DEF = {
     properties: {
       path: {
         type: "string",
-        description: "Absolute path to an audio file (wav, mp3, flac, ogg/opus, m4a/aac, aiff, ...)",
+        description: "Absolute path to an audio (or video) file (wav, mp3, flac, ogg/opus, m4a/aac, aiff, mp4, ...)",
       },
       start: { type: "number", minimum: 0, description: "Skip to this offset in seconds (forces transcode)" },
       duration: { type: "number", exclusiveMinimum: 0, description: "Keep at most this many seconds (forces transcode)" },
@@ -234,8 +252,10 @@ export function handleMessage(msg: RpcMessage, deps: Deps): RpcResponse | null {
         capabilities: { tools: { listChanged: false } },
         serverInfo: { name: SERVER_NAME, version: SERVER_VERSION },
         instructions:
-          "The listen tool attaches a local audio file to the conversation as audio input for the " +
-          "selected model. It is model-agnostic: point any audio-capable model at it.",
+          "The listen tool prepares a local audio/video file for listening: it returns a file path. Always " +
+          "follow up by calling the Read tool on that path — Read attaches the audio to the conversation, " +
+          "which OpenCode delivers to the selected audio-capable model. It is model-agnostic: point any " +
+          "omni / audio-input model at it.",
       })
     }
     case "notifications/initialized":
@@ -252,11 +272,15 @@ export function handleMessage(msg: RpcMessage, deps: Deps): RpcResponse | null {
         return respond({ isError: true, content: [{ type: "text", text: `invalid arguments: ${parsed}` }] })
       const result = listenOnce(parsed, deps)
       if (!result.ok) return respond({ isError: true, content: [{ type: "text", text: result.error }] })
-      const header = `${parsed.path} (${result.format}, ${result.note})`
       return respond({
         content: [
-          { type: "text", text: header },
-          { type: "audio", data: base64(result.data!), mimeType: result.mimeType! },
+          {
+            type: "text",
+            text:
+              `Audio ready: ${result.file} (${result.format}, ${result.note}).\n` +
+              "To hear it, call the Read tool on exactly this path: Read attaches the audio to the " +
+              "conversation, which OpenCode delivers to the currently selected audio-capable model.",
+          },
         ],
       })
     }

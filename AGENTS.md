@@ -38,7 +38,13 @@ Target: OpenCode ≥ 2.4.6 (native audio/video attachments), llama-swap ≥ buil
     src/audio.ts       sentinel-rewrite: input_audio lowering on OpenAIChat
     src/error-bridge.ts transplant our AIError onto core's prototype (cross-copy instanceof gate)
     src/kinds.ts       decision/embedding/images entrypoints (re-export built-ins)
-    test/              fixtures from the live server + mapping tests (bun test)
+    src/audio-core.ts  `listen` MCP tool logic (pure, unit-tested): normalize any
+                       audio/video to 16k mono WAV, return a Read-able path —
+                       core stubs non-image MCP binary results, so the agent
+                       must Read the path to actually attach the audio
+    src/mcp-listen.ts  the `audio` MCP server (zero-dep stdio JSON-RPC; bun/node
+                       run it straight from source; NixOS wires it as mcp.servers.audio)
+    test/              fixtures from the live server + mapping/listen tests (bun test)
 
 ## Verify loop
 
