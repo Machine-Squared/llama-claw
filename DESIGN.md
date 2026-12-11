@@ -63,6 +63,29 @@ request kind llama-swap can serve, and full multimodal chat (image, video, audio
      (what `model-resolver` expects from `module.model`) — build via `Api` + protocol
      objects from `./internal` (+ vendoring small bits where needed, version-pinned).
 
+6. **Core gates every provider-error path on `instanceof AIError` — and only
+   recognizes its OWN copy's class.** The compiled binary embeds `@opencode/ai`;
+   our package bundles its own copy (bare specifiers don't resolve into the
+   binary's module graph, see constraint 1's loader), so errors raised by the
+   stock protocol mid-request (provider error frames on a 200, malformed SSE,
+   finish_reason failures) fail that check in `route/client.ts streamError`,
+   `to-session-error.ts`, `runner/step.ts`, `isRetryable` — and get replaced by
+   a generic `Failed to parse <provider>/<api> event`, masking both the real
+   message and the retry classification (observed live: llama.cpp shutdown —
+   HTTP 200 + SSE-only `{"error":{"code":503,"message":"server is shutting
+   down",…}}` body — surfaced as the generic parse error). Every post-check
+   read is *structural* (`cause.reason._tag` switch, `.message`, `.status`),
+   and the reason classes carry stable `_tag` strings across copies.
+   ⇒ `src/error-bridge.ts` transplants our AIError instances onto core's
+   `AIError.prototype` (captured from core-class errors flowing through our
+   transport, seeded once per process via one failed request through the core
+   executor `runtime.http` hands us). `instanceof` walks the prototype chain,
+   so core accepts the error and its own getters run over the fields our
+   constructor left behind. Inert when nothing captured — never worse.
+   Verified E2E: `./scripts/e2e-error.sh` → `provider.internal` / "server is
+   shutting down" (retry-eligible) instead of `provider.invalid-output` /
+   "Failed to parse llama-claw/interactions event".
+
 ## llama-swap API (verified, build 280)
 
 Discovery (never starts models):

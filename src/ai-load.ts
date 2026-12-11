@@ -26,6 +26,7 @@ interface SharedState {
   error?: unknown
   started?: boolean
   audioInstall?: AudioInstall
+  aiError?: unknown
 }
 
 const SHARED_KEY = "__llamaClawShared"
@@ -64,6 +65,16 @@ export function preloadAI(): void {
       const st = shared()
       if (!st.error) st.error = e
     })
+  // The AIError class of OUR copy — error-bridge.ts needs it to tell our
+  // errors apart from core's when transplanting prototypes.
+  void import("@opencode/ai/effect")
+    .then((m) => {
+      const st = shared()
+      if (!st.aiError) st.aiError = (m as { AIError?: unknown }).AIError
+    })
+    .catch(() => {
+      // error bridge stays inert; requests still work, errors just mask
+    })
 }
 
 /** The stock `model(modelID, settings)` factory, or null while loading. */
@@ -83,4 +94,11 @@ export function audioInstaller(): AudioInstall | null {
   const s = shared()
   if (!s.audioInstall && !s.started) preloadAI()
   return s.audioInstall ?? null
+}
+
+/** Our copy's `AIError` class, or null while loading / if it failed. */
+export function aiErrorClass(): unknown | null {
+  const s = shared()
+  if (!s.aiError && !s.started) preloadAI()
+  return s.aiError ?? null
 }

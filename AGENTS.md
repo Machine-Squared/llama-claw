@@ -36,6 +36,7 @@ Target: OpenCode ≥ 2.4.6 (native audio/video attachments), llama-swap ≥ buil
     src/mapping.ts     llama-swap model JSON -> Model.Info specs (pure, unit-tested)
     src/provider.ts    language package entrypoint (audio-aware chat protocol)
     src/audio.ts       sentinel-rewrite: input_audio lowering on OpenAIChat
+    src/error-bridge.ts transplant our AIError onto core's prototype (cross-copy instanceof gate)
     src/kinds.ts       decision/embedding/images entrypoints (re-export built-ins)
     test/              fixtures from the live server + mapping tests (bun test)
 
@@ -45,3 +46,6 @@ Target: OpenCode ≥ 2.4.6 (native audio/video attachments), llama-swap ≥ buil
     bun run check             # tsc --noEmit
     # live E2E (spins opencode serve with llama-claw wired, checks catalog):
     ./scripts/e2e-serve.sh
+    # live E2E for the cross-copy error bridge (mock answers 200 + error frame;
+    # asserts the real "server is shutting down" surfaces, not "Failed to parse"):
+    ./scripts/e2e-error.sh

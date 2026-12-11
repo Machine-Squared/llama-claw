@@ -28,7 +28,8 @@ export { default } from "./plugin.ts"
 
 import { appendFileSync } from "node:fs"
 import { resolveApiKey } from "./auth.ts"
-import { audioInstaller, stockLoadError, stockModel } from "./ai-load.ts"
+import { aiErrorClass, audioInstaller, stockLoadError, stockModel } from "./ai-load.ts"
+import { guardEffect, guardError, setOurAIError, wrapExecute } from "./error-bridge.ts"
 
 // ---------------------------------------------------------------------------
 // Cross-copy API bridge
@@ -132,7 +133,7 @@ function wrapDeep(value: any, ourSymbol: symbol, seen = new WeakSet<object>(), d
         apply(target, thisArg, args) {
           rebrandArgs(args, ourSymbol)
           try {
-            return Reflect.apply(target, thisArg, args)
+            return guardEffect(Reflect.apply(target, thisArg, args))
           } catch (e) {
             // Surface which protocol entry point threw what — core's error
             // surface flattens it to "Schema validation failed" otherwise.
@@ -166,7 +167,14 @@ function bridgeRecord(record: Rec, ourSymbol: symbol): void {
   const inner = record.protocol
   if (inner && typeof inner === "object") wrapDeep(inner, ourSymbol)
   const transport = record.transport
-  if (transport && typeof transport === "object") wrapDeep(transport, ourSymbol)
+  if (transport && typeof transport === "object") {
+    wrapDeep(transport, ourSymbol)
+    // Cross-copy error bridging: seed the core-AIError prototype capture via
+    // the core runtime executor, guard the execute effect, and guard the
+    // frames stream core reads after the transport (src/error-bridge.ts).
+    if (typeof transport.execute === "function")
+      transport.execute = wrapExecute(transport.execute as (p: unknown, r: unknown, rt: unknown, o?: unknown) => unknown)
+  }
   record.__llamaClawBridged = true
 }
 
@@ -222,6 +230,9 @@ function buildRoute(modelID: string, settings: any): unknown {
       : "not preloaded (llama-claw plugin did not run setup?)"
     throw new Error(`llama-claw: @opencode/ai provider module ${why}`)
   }
+  // error-bridge needs to recognize OUR copy's AIError to transplant it onto
+  // core's prototype (src/error-bridge.ts); the class arrives with the preload.
+  setOurAIError(aiErrorClass())
   const built = stock(modelID, settings) as Rec
   const ourSymbol = brandSymbol(built.api as object)
   if (process.env.LLAMA_CLAW_DEBUG) {

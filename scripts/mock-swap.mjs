@@ -57,6 +57,17 @@ createServer((req, res) => {
       try {
         model = JSON.parse(raw).model ?? model
       } catch {}
+      // CHAT_ERROR=sse: reproduce llama-swap/llama.cpp's shutdown response —
+      // HTTP 200, but the "stream" carries only a provider error frame.
+      // OpenCode's OpenAIChat protocol must surface "server is shutting down",
+      // not the generic "Failed to parse <route> event".
+      if (process.env.CHAT_ERROR === "sse") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+        res.end(
+          `data: ${JSON.stringify({ error: { code: 503, message: "server is shutting down", type: "unavailable_error" } })}\n\n`,
+        )
+        return
+      }
       const chunk = (delta, finish = null) =>
         `data: ${JSON.stringify({
           id: "chatcmpl-mock",
