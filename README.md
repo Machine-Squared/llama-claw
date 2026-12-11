@@ -7,7 +7,7 @@ llama.cpp `llama-server` hosts). One package, three roles in OpenCode ≥ 2.4.6:
 |---|---|---|
 | Discovery plugin | `plugins[]` | registers the provider, discovers `/v1/models` + `/running` live, polls, injects caps/limits/variants; merges Nix-authoritative `extraModels` over whatever the server reports |
 | Language package | `providers.<id>.package` | routes chat requests through its own `model()` with **audio-aware lowering** (`input_audio`) — the stock OpenAI-compatible package hard-rejects audio |
-| `listen` MCP server | `mcp.servers.audio` | one tool: hands a local audio file to audio-capable models (ffmpeg-normalized 16 kHz mono WAV), zero npm deps |
+| Read-tool audio hook | built into the plugin | `read` on a video/exotic-audio file is transparently transcoded (ffmpeg) to 16 kHz mono WAV and re-targeted, so Read attaches it as native audio for audio-capable models — no separate tool or MCP server |
 
 ## Why not just `@opencode/ai/providers/openai-compatible`?
 
@@ -87,6 +87,21 @@ shape that survives the copy boundary.
 
 Plugin options: see `src/types.ts` (`PluginOptions` / `ServerOptions`).
 NixOS deployment: `~/Projects/NIXOS` `modules/llm/opencode/llama-claw.nix`.
+
+## Listening to audio/video (no tools, no MCP)
+
+The plugin hooks OpenCode's **Read** tool: `read` on a video file or exotic
+audio (ogg/aac/flac/aiff/webm/avi…) is transparently intercepted — the first
+audio track is transcoded with ffmpeg to 16 kHz mono WAV under OpenCode's
+tool-output dir and the call is re-targeted there. Read then attaches the WAV
+as native media, core's gate passes it for audio-capable models, and the
+language package lowers it to `input_audio`. Plain `.wav`/`.mp3` run through
+untouched; non-media files are never touched. Options: `readAudio` (default
+true), `ffmpeg` (absolute path recommended under NixOS), `audioScratchDir`;
+env `LLAMA_CLAW_FFMPEG`/`FFMPEG`, `LLAMA_CLAW_AUDIO_MAX_BYTES`.
+`audioInput` (per server) gates whether declared audio modalities map into
+the model's input capabilities — it defaults to true when routing through
+llama-claw's own language package, so usually nothing to set.
 
 ## Endpoints supported (what OpenCode can actually consume)
 

@@ -38,13 +38,13 @@ Target: OpenCode ≥ 2.4.6 (native audio/video attachments), llama-swap ≥ buil
     src/audio.ts       sentinel-rewrite: input_audio lowering on OpenAIChat
     src/error-bridge.ts transplant our AIError onto core's prototype (cross-copy instanceof gate)
     src/kinds.ts       decision/embedding/images entrypoints (re-export built-ins)
-    src/audio-core.ts  `listen` MCP tool logic (pure, unit-tested): normalize any
-                       audio/video to 16k mono WAV, return a Read-able path —
-                       core stubs non-image MCP binary results, so the agent
-                       must Read the path to actually attach the audio
-    src/mcp-listen.ts  the `audio` MCP server (zero-dep stdio JSON-RPC; bun/node
-                       run it straight from source; NixOS wires it as mcp.servers.audio)
-    test/              fixtures from the live server + mapping/listen tests (bun test)
+    src/audio-core.ts  Read-hook logic (pure, unit-tested): sniff magic bytes,
+                       wav/mp3 passthrough, else transcode audio track to
+                       16k mono WAV (ffmpeg, deps injected)
+    src/read-audio.ts  tool.execute.before hook: rewrite `read` calls on
+                       video/exotic audio to the transcoded WAV + append a
+                       sentence to read's description (no MCP, no tool)
+    test/              fixtures from the live server + mapping/read-audio tests (bun test)
 
 ## Verify loop
 
@@ -55,3 +55,6 @@ Target: OpenCode ≥ 2.4.6 (native audio/video attachments), llama-swap ≥ buil
     # live E2E for the cross-copy error bridge (mock answers 200 + error frame;
     # asserts the real "server is shutting down" surfaces, not "Failed to parse"):
     ./scripts/e2e-error.sh
+    # live E2E for the read-audio hook (scripted read tool_call on an mp4;
+    # asserts the 2nd request carries input_audio format=wav):
+    ./scripts/e2e-read-audio.sh

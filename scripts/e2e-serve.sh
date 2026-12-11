@@ -20,6 +20,9 @@ LC_DIR=${LC_DIR:-$REPO}
 LC_LANG=', "languagePackage": "file://'"$LC_DIR"'/src/index.ts"'
 # SWAP_KEY: bearer token the (mock) server demands; exercises discovery+chat auth.
 SWAP_KEY=${SWAP_KEY:-}
+# SERVER_OPTS: raw JSON fragment appended to the plugin options object
+# (e.g. ', "audioInput": true') — used by e2e-read-audio.sh.
+SERVER_OPTS=${SERVER_OPTS:-}
 KEY_OPT=""
 KEY_SET=""
 if [ -n "$SWAP_KEY" ]; then
@@ -41,7 +44,7 @@ cat > "$CFG/opencode/opencode.json" <<EOF
   "\$schema": "https://opencode.ai/config.json",
   "compaction": { "auto": false },
   "plugins": [
-    { "package": "file://$LC_DIR", "options": { "refreshMs": 5000$LC_LANG, "servers": { "$PROVIDER": { "baseURL": "$SWAP_URL"$KEY_OPT, "extraModels": [ { "id": "e2e-ghost", "name": "E2E Ghost", "context": 32768, "input": 30000, "output": 4096, "efforts": ["low", "high"], "settings": { "reasoningEffort": "medium" } } ] } } } }
+    { "package": "file://$LC_DIR", "options": { "refreshMs": 5000$LC_LANG$SERVER_OPTS, "servers": { "$PROVIDER": { "baseURL": "$SWAP_URL"$KEY_OPT, "extraModels": [ { "id": "e2e-ghost", "name": "E2E Ghost", "context": 32768, "input": 30000, "output": 4096, "efforts": ["low", "high"], "settings": { "reasoningEffort": "medium" } } ] } } } }
   ],
   "providers": {
     "$PROVIDER": {

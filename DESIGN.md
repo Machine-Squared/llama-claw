@@ -45,7 +45,8 @@ request kind llama-swap can serve, and full multimodal chat (image, video, audio
 4. **2.4.6 native attachment support**: `core/src/tool/read-filesystem.ts:135` accepts
    `MIME_MIMES ∪ Mime.audioVideo` as media parts (audio/{wav,mpeg,aac,ogg,flac,aiff,mp4},
    video/{mp4,mpeg,quicktime,avi,flv,webm,wmv,3gpp}) — `Mime.audioVideo` in `core/src/mime.ts`.
-   Tool-result file parts (MCP `listen` etc.) reach `lowerToolMessages` as attachments.
+   Tool-result file parts (the read-audio hook's `read` on media, etc.) reach
+   `lowerToolMessages` as attachments.
    The old fork patches (MEDIA_MIMES / openai-chat input_audio in
    `NIXOS modules/llm/opencode/default.nix`) become obsolete for this purpose.
 

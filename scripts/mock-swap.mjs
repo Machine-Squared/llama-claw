@@ -8,6 +8,7 @@
  *   KEY=topsecret PORT=19931 node scripts/mock-swap.mjs
  */
 import { createServer } from "node:http"
+import { writeFileSync } from "node:fs"
 
 const KEY = process.env.KEY ?? "topsecret"
 const PORT = Number(process.env.PORT ?? 19931)
@@ -39,7 +40,21 @@ const MODELS = [
     meta: { llamaswap: { type: "model" }, n_ctx: 131072 },
     status: { value: "unloaded" },
   },
+  {
+    // Audio-capable model for the read-audio hook E2E: declares audio input
+    // so core's media gate passes audio parts on the "interactions" route.
+    id: "listener",
+    name: "Listener",
+    architecture: { modality: "audio+text->text", input_modalities: ["text", "audio"], output_modalities: ["text"] },
+    capabilities: { function_calling: true, audio_transcriptions: true },
+    supported_parameters: ["tools", "tool_choice"],
+    context_length: 131072,
+    meta: { llamaswap: { type: "model" }, n_ctx: 131072 },
+    status: { value: "unloaded" },
+  },
 ]
+
+let chatCount = 0
 
 createServer((req, res) => {
   const auth = req.headers.authorization ?? ""
@@ -57,6 +72,45 @@ createServer((req, res) => {
       try {
         model = JSON.parse(raw).model ?? model
       } catch {}
+      chatCount++
+      // CHAT_TOOLCALL=<path>: scripted agent loop for the read-audio hook E2E.
+      // Request #1: answer with a `read` tool_call on <path> (the plugin hook
+      // must intercept it and transcode to WAV before Read attaches it).
+      // Request #2 (tool result follows): dump the raw body to CHAT_DUMP so
+      // the test can assert the lowered `input_audio` item, then finish.
+      if (process.env.CHAT_TOOLCALL) {
+        const chunk = (delta, finish = null) =>
+          `data: ${JSON.stringify({
+            id: "chatcmpl-mock",
+            object: "chat.completion.chunk",
+            created: 0,
+            model,
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          })}\n\n`
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+        if (chatCount === 1) {
+          res.write(
+            chunk({
+              role: "assistant",
+              tool_calls: [
+                {
+                  index: 0,
+                  id: "call_e2e_1",
+                  type: "function",
+                  function: { name: "read", arguments: JSON.stringify({ path: process.env.CHAT_TOOLCALL }) },
+                },
+              ],
+            }),
+          )
+          res.write(chunk({}, "tool_calls"))
+        } else {
+          if (process.env.CHAT_DUMP) writeFileSync(process.env.CHAT_DUMP, raw)
+          res.write(chunk({ role: "assistant", content: "TOOLDONE" }))
+          res.write(chunk({}, "stop"))
+        }
+        res.end("data: [DONE]\n\n")
+        return
+      }
       // CHAT_ERROR=sse: reproduce llama-swap/llama.cpp's shutdown response —
       // HTTP 200, but the "stream" carries only a provider error frame.
       // OpenCode's OpenAIChat protocol must surface "server is shutting down",
