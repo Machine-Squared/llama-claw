@@ -4,6 +4,14 @@
   "description": "OpenCode provider + discovery plugin for llama-swap: live model catalog, llama.cpp multimodal lowering (audio/video), and llama-swap admin endpoints.",
   "type": "module",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Machine-Squared/llama-claw.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Machine-Squared/llama-claw/issues"
+  },
+  "homepage": "https://github.com/Machine-Squared/llama-claw#readme",
   "exports": {
     ".": "./src/index.ts",
     "./plugin": "./src/plugin.ts",
