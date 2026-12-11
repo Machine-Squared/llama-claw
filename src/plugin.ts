@@ -16,6 +16,7 @@ import { authHeaders, firstApiKey, isPlaceholderKey, resolveApiKey } from "./aut
 import { preloadAI } from "./ai-load.ts"
 import { catalogHash, mapModels } from "./mapping.ts"
 import { fetchModels, fetchRunning, normalizeBaseURL } from "./discover.ts"
+import { installReadAudio } from "./read-audio.ts"
 import { DEFAULTS, type MappedModel, type PluginOptions, type ServerOptions } from "./types.ts"
 
 const DEBUG_FILE = process.env.LLAMA_CLAW_DEBUG
@@ -343,6 +344,19 @@ export default Plugin.define({
         debug("transform ERROR", (e as Error)?.stack ?? String(e))
       }
     })
+
+    // Read-tool audio interception: `read` on a video/exotic-audio file is
+    // transparently re-targeted to a transcoded WAV so core attaches it as
+    // native audio for audio-capable models (see src/read-audio.ts).
+    try {
+      installReadAudio(ctx.tool as unknown as Parameters<typeof installReadAudio>[0], {
+        enabled: opts.readAudio,
+        ffmpeg: opts.ffmpeg,
+        scratchDir: opts.audioScratchDir,
+      })
+    } catch (e) {
+      debug("read-audio install failed", (e as Error)?.stack ?? String(e))
+    }
 
     // Re-fold (and re-probe on settings change) when config is edited elsewhere.
     void (async () => {

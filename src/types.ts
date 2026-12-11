@@ -199,6 +199,18 @@ export interface PluginOptions extends ServerOptions {
    * defaults). Override to "file:///path/to/llama-claw" for dev checkout.
    */
   languagePackage?: string
+  /**
+   * Intercept `read` calls on audio/video files: non-Read-ready media (video
+   * containers, ogg/aac/flac/aiff audio) is transcoded to 16 kHz mono WAV and
+   * the call is transparently re-targeted, so Read attaches it as native
+   * audio for audio-capable models. Default true. Set false when a
+   * video-capable model should see raw video files.
+   */
+  readAudio?: boolean
+  /** ffmpeg binary for the read-audio hook (absolute path preferred). Default: $LLAMA_CLAW_FFMPEG/$FFMPEG/`ffmpeg`. */
+  ffmpeg?: string
+  /** Scratch dir for transcoded WAVs. Default: $XDG_DATA_HOME/opencode/tool-output/llama-claw-listen. */
+  audioScratchDir?: string
 }
 
 export const DEFAULTS = {

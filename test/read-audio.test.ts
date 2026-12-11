@@ -1,12 +1,6 @@
 import { describe, expect, test } from "bun:test"
-import {
-  handleMessage,
-  listenOnce,
-  MAX_READ_INGEST_BYTES,
-  sniffFormat,
-  transcodeArgs,
-  type Deps,
-} from "../src/audio-core.ts"
+import { listenOnce, MAX_READ_INGEST_BYTES, sniffFormat, transcodeArgs } from "../src/audio-core.ts"
+import { rewriteReadInput, type ProbeDeps } from "../src/read-audio.ts"
 
 // Magic-byte fixtures: sniffing never trusts extensions, only headers.
 const wavBytes = (fill = 64): Uint8Array => {
@@ -28,14 +22,19 @@ const fakeDeps = (opts: {
   wavOut?: Uint8Array
   ffmpegError?: string
   duration?: number
-}): { deps: Deps; saved: Saved; ffmpegCalls: string[][] } => {
+}): { deps: ProbeDeps; saved: Saved; ffmpegCalls: string[][] } => {
   const saved: Saved = []
   const ffmpegCalls: string[][] = []
-  const deps: Deps = {
-    readFile: (p) => {
+  const deps: ProbeDeps = {
+    stat: (p) => {
       const f = opts.files?.[p]
       if (!f) throw new Error("missing")
-      return f
+      return f.byteLength
+    },
+    readHead: (p) => {
+      const f = opts.files?.[p]
+      if (!f) throw new Error("missing")
+      return f.subarray(0, 64)
     },
     runFfmpeg: (args) => {
       ffmpegCalls.push(args)
@@ -48,6 +47,7 @@ const fakeDeps = (opts: {
       return `/scratch/${basename}`
     },
     probeDurationSeconds: () => opts.duration,
+    isScratch: (p) => p.startsWith("/scratch/"),
   }
   return { deps, saved, ffmpegCalls }
 }
@@ -57,6 +57,7 @@ describe("sniffFormat", () => {
     expect(sniffFormat(wavBytes())).toBe("wav")
     expect(sniffFormat(m4aBytes())).toBe("m4a")
     expect(sniffFormat(new Uint8Array([0x49, 0x44, 0x33, 0x04]))).toBe("mp3")
+    expect(sniffFormat(new Uint8Array([0x1a, 0x45, 0xdf, 0xa3]))).toBe("webm")
     expect(sniffFormat(new Uint8Array([1, 2, 3, 4]))).toBe("unknown")
   })
 })
@@ -94,6 +95,14 @@ describe("listenOnce", () => {
     expect(saved[0]!.bytes).toBe(wav)
   })
 
+  test("unrecognized files pass through as-is (not our business)", () => {
+    const { deps, ffmpegCalls } = fakeDeps({ files: { "/in/notes.md": new TextEncoder().encode("# hi") } })
+    const r = listenOnce({ path: "/in/notes.md" }, deps)
+    expect(r.ok).toBe(true)
+    if (r.ok) expect(r.file).toBe("/in/notes.md")
+    expect(ffmpegCalls).toHaveLength(0)
+  })
+
   test("trimming a wav forces a transcode instead of passthrough", () => {
     const { deps, ffmpegCalls } = fakeDeps({ files: { "/in/a.wav": wavBytes() } })
     const r = listenOnce({ path: "/in/a.wav", start: 5, duration: 10 }, deps)
@@ -104,8 +113,7 @@ describe("listenOnce", () => {
   })
 
   test("passthrough too big for the Read tool errors with a trim hint", () => {
-    const big = wavBytes(MAX_READ_INGEST_BYTES + 1)
-    const { deps } = fakeDeps({ files: { "/in/big.wav": big } })
+    const { deps } = fakeDeps({ files: { "/in/big.wav": wavBytes(MAX_READ_INGEST_BYTES + 1) } })
     const r = listenOnce({ path: "/in/big.wav" }, deps)
     expect(r.ok).toBe(false)
     if (!r.ok) expect(r.error).toContain("Read tool")
@@ -137,36 +145,42 @@ describe("transcodeArgs", () => {
   })
 })
 
-describe("handleMessage tools/call", () => {
-  const call = (deps: Deps, args: unknown) =>
-    handleMessage({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "listen", arguments: args } }, deps)
-
-  test("returns a text-only result instructing the model to Read the path", () => {
-    const { deps } = fakeDeps({ files: { "/in/a.mp3": new Uint8Array([0x49, 0x44, 0x33, 0x04]) } })
-    const res = call(deps, { path: "/in/a.mp3" })
-    expect(res?.error).toBeUndefined()
-    const result = res!.result as { isError?: boolean; content: Array<{ type: string; text?: string }> }
-    expect(result.isError).toBeUndefined()
-    // core stubs any non-image MCP binary block, so audio must never be
-    // returned inline — the whole delivery is the path + the Read instruction.
-    expect(result.content.every((c) => c.type === "text")).toBe(true)
-    const text = result.content.map((c) => c.text).join("\n")
-    expect(text).toContain("/in/a.mp3")
-    expect(text).toContain("Read tool")
+describe("rewriteReadInput", () => {
+  test("read on a video file rewrites path to the transcoded wav", () => {
+    const { deps } = fakeDeps({ files: { "/in/clip.mp4": m4aBytes() } })
+    const r = rewriteReadInput({ tool: "read", input: { path: "/in/clip.mp4", offset: 3 } }, deps)
+    expect(r).toEqual({ kind: "replace", path: "/scratch/clip.wav" })
   })
 
-  test("invalid args and unknown tools are errors, not crashes", () => {
-    const { deps } = fakeDeps({})
-    const bad = call(deps, { path: "relative.wav" }) as { result: { isError: boolean } }
-    expect(bad.result.isError).toBe(true)
-    const unknown = handleMessage({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "other" } }, deps)
-    expect(unknown?.error?.code).toBe(-32602)
+  test("read on a plain wav or text file is untouched", () => {
+    const { deps } = fakeDeps({ files: { "/in/a.wav": wavBytes(), "/in/notes.md": new TextEncoder().encode("hello") } })
+    expect(rewriteReadInput({ tool: "read", input: { path: "/in/a.wav" } }, deps)).toEqual({ kind: "pass" })
+    expect(rewriteReadInput({ tool: "read", input: { path: "/in/notes.md" } }, deps)).toEqual({ kind: "pass" })
   })
 
-  test("initialize advertises the Read follow-up in instructions", () => {
+  test("scratch files are never re-transcoded (idempotent reads)", () => {
+    const { deps, ffmpegCalls } = fakeDeps({ files: { "/scratch/x.wav": wavBytes() } })
+    expect(rewriteReadInput({ tool: "read", input: { path: "/scratch/x.wav" } }, deps)).toEqual({ kind: "pass" })
+    expect(ffmpegCalls).toHaveLength(0)
+  })
+
+  test("non-read tools and junk inputs are ignored", () => {
+    const { deps } = fakeDeps({ files: { "/in/clip.mp4": m4aBytes() } })
+    expect(rewriteReadInput({ tool: "shell", input: { path: "/in/clip.mp4" } }, deps)).toEqual({ kind: "pass" })
+    expect(rewriteReadInput({ tool: "read", input: "string" }, deps)).toEqual({ kind: "pass" })
+    expect(rewriteReadInput({ tool: "read", input: { path: "skill://foo/bar" } }, deps)).toEqual({ kind: "pass" })
+    expect(rewriteReadInput({ tool: "read", input: { path: "relative/file.mp4" } }, deps)).toEqual({ kind: "pass" })
+  })
+
+  test("missing files pass through so Read produces its own error", () => {
     const { deps } = fakeDeps({})
-    const res = handleMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} }, deps)
-    const result = res!.result as { instructions: string }
-    expect(result.instructions).toContain("Read tool")
+    expect(rewriteReadInput({ tool: "read", input: { path: "/nope.mp4" } }, deps)).toEqual({ kind: "pass" })
+  })
+
+  test("transcode failure surfaces an error outcome (hook turns it into a call failure)", () => {
+    const { deps } = fakeDeps({ files: { "/in/silent.mp4": m4aBytes() }, ffmpegError: "Stream map matches no streams" })
+    const r = rewriteReadInput({ tool: "read", input: { path: "/in/silent.mp4" } }, deps)
+    expect(r.kind).toBe("error")
+    if (r.kind === "error") expect(r.message).toContain("Stream map matches no streams")
   })
 })
