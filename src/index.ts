@@ -158,6 +158,31 @@ function wrapDeep(value: any, ourSymbol: symbol, seen = new WeakSet<object>(), d
 }
 
 /**
+ * Shim `nativeKeys` onto a protocol built by our pinned @opencode/ai copy.
+ *
+ * OpenCode >= 2.6 core drives requests with its OWN @opencode/ai copy, whose
+ * `Protocol.withNative` (route/client.ts -> route/protocol.ts) reads
+ * `protocol.nativeKeys.includes(key)` unguarded, and `Protocol.extend` spreads
+ * `[...inner.nativeKeys]`. Our 2.4.6-built protocols have no such field, so
+ * core crashes on the first request that carries any `native` options — which
+ * is every request once a model has config settings or effort variants:
+ * "undefined is not an object (evaluating 'e.nativeKeys.includes')".
+ *
+ * An empty list means "this API types no native keys", so core merges every
+ * native key onto the body as-written — exactly how 2.5.x passed options to a
+ * foreign protocol, and what our 2.4.6 `body.from` already expects.
+ *
+ * Mutates in place; idempotent. The api view spread-copies the record's fields,
+ * so shimming the view shims the same protocol object core later reads.
+ */
+function shimNativeKeys(api: unknown): void {
+  const proto = (api as Rec | null | undefined)?.protocol
+  if (proto && typeof proto === "object" && (proto as Rec).nativeKeys === undefined) {
+    (proto as Rec).nativeKeys = []
+  }
+}
+
+/**
  * Bridge the record's protocol (and everything hanging off it) so every entry
  * point rebrands core-built views before our copy's code touches them.
  * Idempotent per record; mutates in place.
@@ -165,6 +190,7 @@ function wrapDeep(value: any, ourSymbol: symbol, seen = new WeakSet<object>(), d
 function bridgeRecord(record: Rec, ourSymbol: symbol): void {
   if (record.__llamaClawBridged) return
   const inner = record.protocol
+  shimNativeKeys(record)
   if (inner && typeof inner === "object") wrapDeep(inner, ourSymbol)
   const transport = record.transport
   if (transport && typeof transport === "object") {
@@ -234,6 +260,7 @@ function buildRoute(modelID: string, settings: any): unknown {
   // core's prototype (src/error-bridge.ts); the class arrives with the preload.
   setOurAIError(aiErrorClass())
   const built = stock(modelID, settings) as Rec
+  shimNativeKeys(built.api)
   const ourSymbol = brandSymbol(built.api as object)
   if (process.env.LLAMA_CLAW_DEBUG) {
     try {
