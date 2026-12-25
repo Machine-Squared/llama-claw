@@ -44,6 +44,10 @@ Target: OpenCode ≥ 2.4.6 (native audio/video attachments), llama-swap ≥ buil
     src/read-audio.ts  tool.execute.before hook: rewrite `read` calls on
                        video/exotic audio to the transcoded WAV + append a
                        sentence to read's description (no MCP, no tool)
+src/compaction-align.ts http.request hook: rewrite the compaction request's
+                       tools+system head back to the last primary request's,
+                       undoing per-hook plugin drift so llama.cpp's prompt
+                       cache survives compaction (LLAMA_CLAW_ALIGN_COMPACTION=0 off)
     test/              fixtures from the live server + mapping/read-audio tests (bun test)
 
 ## Verify loop
