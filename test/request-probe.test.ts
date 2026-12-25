@@ -66,6 +66,19 @@ test("effort change is visible in the digest", () => {
   expect(JSON.parse(requestDigest(chat({ reasoning_effort: "high" }))).effort).toBe("high")
 })
 
+test("installRequestProbe is fully inert when the gate is off", () => {
+  // Core flips EVERY request of a provider with a registered context/
+  // compaction session hook onto the hook-shape path (model-request.ts:
+  // `converted = hooks.has(...)`). A gate-off probe that still registers
+  // hooks would change the wire request it is only supposed to observe —
+  // the very compaction cache-divergence class this probe hunts. So:
+  // no LLAMA_CLAW_DEBUG => zero hooks registered.
+  delete process.env.LLAMA_CLAW_DEBUG
+  const registered: string[] = []
+  installRequestProbe({ hook: (name: string) => registered.push(name) }, () => {})
+  expect(registered).toEqual([])
+})
+
 test("installRequestProbe registers hooks and survives junk bodies", async () => {
   const hooks: Record<string, (e: unknown) => unknown> = {}
   const session = {
@@ -74,11 +87,11 @@ test("installRequestProbe registers hooks and survives junk bodies", async () =>
     },
   }
   const lines: string[] = []
-  installRequestProbe(session, (l) => lines.push(String(l)))
-  expect(Object.keys(hooks).sort()).toEqual(["compaction", "context", "http.request"])
-
   process.env.LLAMA_CLAW_DEBUG = "1"
   try {
+    installRequestProbe(session, (l) => lines.push(String(l)))
+    expect(Object.keys(hooks).sort()).toEqual(["compaction", "context", "http.request"])
+
     await hooks["http.request"]({
       kind: "compaction",
       model: { providerID: "llama-claw", id: "Mistral-5-Nano-Tiered", variant: "low" },

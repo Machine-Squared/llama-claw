@@ -101,8 +101,18 @@ export interface ProbeSession {
 }
 
 export function installRequestProbe(session: ProbeSession, log: Log): void {
+  // Install NOTHING when the gate is off. This is not just a cost question:
+  // core flips every request of a provider that has a registered `context` or
+  // `compaction` session hook onto the hook-shape path (model-request.ts
+  // `converted = hooks.has(...)` — messages round-trip through
+  // SessionHookMessage.toHook/fromHook and tools are rebuilt from the hook
+  // draft). A probe that registers its hooks and only checks the gate inside
+  // the callback therefore MUTATES the request pipeline it is supposed to be
+  // merely observing — precisely the compaction-vs-normal-turn wire
+  // divergence this probe exists to hunt. Gate off = wire-identical to no
+  // plugin at all.
+  if (!process.env.LLAMA_CLAW_DEBUG) return
   void session.hook("http.request", async (event: Any) => {
-    if (!process.env.LLAMA_CLAW_DEBUG) return
     try {
       const url = new URL(event.request.url)
       if (!url.pathname.endsWith("/chat/completions")) return
