@@ -11,7 +11,8 @@
  * ctx.provider.reload() when the catalog hash changes.
  */
 import { Plugin } from "@opencode/plugin"
-import { appendFileSync } from "node:fs"
+import { appendFileSync, mkdirSync } from "node:fs"
+import { dirname } from "node:path"
 import { authHeaders, firstApiKey, isPlaceholderKey, resolveApiKey } from "./auth.ts"
 import { preloadAI } from "./ai-load.ts"
 import { catalogHash, mapModels } from "./mapping.ts"
@@ -21,6 +22,13 @@ import { installRequestProbe } from "./request-probe.ts"
 import { DEFAULTS, type MappedModel, type PluginOptions, type ServerOptions } from "./types.ts"
 
 const DEBUG_FILE = process.env.LLAMA_CLAW_DEBUG
+if (DEBUG_FILE) {
+  try {
+    mkdirSync(dirname(DEBUG_FILE), { recursive: true })
+  } catch {
+    // debug logging must never break startup
+  }
+}
 function debug(...args: unknown[]): void {
   if (!DEBUG_FILE) return
   try {
