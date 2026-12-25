@@ -3,3 +3,6 @@ dist/
 *.log
 .tmp/
 .backups/
+# llama-swap request captures for manual forensics (conversation data, large)
+cachehit.json
+compactionrequest.json

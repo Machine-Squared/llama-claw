@@ -19,6 +19,7 @@ import { catalogHash, mapModels } from "./mapping.ts"
 import { fetchModels, fetchRunning, normalizeBaseURL } from "./discover.ts"
 import { installReadAudio } from "./read-audio.ts"
 import { installRequestProbe } from "./request-probe.ts"
+import { installCompactionAligner } from "./compaction-align.ts"
 import { DEFAULTS, type MappedModel, type PluginOptions, type ServerOptions } from "./types.ts"
 
 const DEBUG_FILE = process.env.LLAMA_CLAW_DEBUG
@@ -374,6 +375,17 @@ export default Plugin.define({
       installRequestProbe(ctx.session as unknown as Parameters<typeof installRequestProbe>[0], debug)
     } catch (e) {
       debug("request-probe install failed", (e as Error)?.stack ?? String(e))
+    }
+
+    // Compaction prefix aligner: rewrite the outgoing summary request's
+    // tools + system region back to the last primary request's, undoing
+    // per-hook plugin drift (plannotator's tool, the memory plugin's system
+    // block) so the provider's prompt cache survives compaction (see
+    // src/compaction-align.ts). On unless LLAMA_CLAW_ALIGN_COMPACTION=0.
+    try {
+      installCompactionAligner(ctx.session as unknown as Parameters<typeof installCompactionAligner>[0], debug)
+    } catch (e) {
+      debug("compaction-align install failed", (e as Error)?.stack ?? String(e))
     }
 
     // Re-fold (and re-probe on settings change) when config is edited elsewhere.
