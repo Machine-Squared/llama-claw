@@ -11,9 +11,18 @@
  * draft to the LLAMA_CLAW_DEBUG log, so the next compaction can be diffed
  * against the normal turns without loading any model.
  *
+ * With `LLAMA_CLAW_DEBUG_WIRE=<dir>` set additionally, the FULL request body
+ * of every chat request is also written to `<dir>/<ms>-<kind>-<seq>.json`
+ * next to the digest, so two request wires can be diffed byte-for-byte
+ * (2026-12-25: the Mistral-5-Nano compaction cached exactly the checkpoint
+ * below an LCP of 9130 — a wire-level divergence, byte position unknown).
+ *
  * Gated: does nothing unless `LLAMA_CLAW_DEBUG` is set (same switch as the
  * rest of llama-claw's debug log).
  */
+
+import { mkdirSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
 
 export type Log = (...args: unknown[]) => void
 
@@ -112,6 +121,15 @@ export function installRequestProbe(session: ProbeSession, log: Log): void {
   // divergence this probe exists to hunt. Gate off = wire-identical to no
   // plugin at all.
   if (!process.env.LLAMA_CLAW_DEBUG) return
+  const wireDir = process.env.LLAMA_CLAW_DEBUG_WIRE
+  if (wireDir) {
+    try {
+      mkdirSync(wireDir, { recursive: true })
+    } catch {
+      // dump failures must never break the request path
+    }
+  }
+  let seq = 0
   void session.hook("http.request", async (event: Any) => {
     try {
       const url = new URL(event.request.url)
@@ -119,7 +137,17 @@ export function installRequestProbe(session: ProbeSession, log: Log): void {
       // clone(): never consume the caller's body stream.
       const text = await event.request.clone().text()
       const variant = event.model?.variant ? `#${event.model.variant}` : ""
-      log(`req kind=${event.kind} model=${event.model?.providerID}/${event.model?.id}${variant} ${requestDigest(text)}`)
+      const kind = String(event.kind ?? "req")
+      log(`req kind=${kind} model=${event.model?.providerID}/${event.model?.id}${variant} ${requestDigest(text)}`)
+      if (wireDir) {
+        try {
+          const name = `${Date.now()}-${kind}-${String(seq++).padStart(3, "0")}.json`
+          writeFileSync(join(wireDir, name), text)
+          log(`wire kind=${kind} bytes=${text.length} file=${name}`)
+        } catch (e) {
+          log(`wire-dump error: ${(e as Error)?.message ?? String(e)}`)
+        }
+      }
     } catch (e) {
       log(`req-probe error: ${(e as Error)?.message ?? String(e)}`)
     }

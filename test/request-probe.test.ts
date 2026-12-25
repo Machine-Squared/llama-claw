@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { mkdtempSync, readFileSync, readdirSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import { installRequestProbe, requestDigest } from "../src/request-probe.ts"
 
 const chat = (over: Record<string, unknown> = {}) =>
@@ -107,5 +110,35 @@ test("installRequestProbe registers hooks and survives junk bodies", async () =>
     expect(lines.some((l) => l.includes("draft kind=compaction") && l.includes("tools=2"))).toBe(true)
   } finally {
     delete process.env.LLAMA_CLAW_DEBUG
+  }
+})
+
+test("LLAMA_CLAW_DEBUG_WIRE dumps the full body next to the digest", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "llama-claw-wire-"))
+  const hooks: Record<string, (e: unknown) => unknown> = {}
+  const lines: string[] = []
+  process.env.LLAMA_CLAW_DEBUG = "1"
+  process.env.LLAMA_CLAW_DEBUG_WIRE = dir
+  try {
+    installRequestProbe({ hook: (name: string, cb: (e: unknown) => unknown) => void (hooks[name] = cb) }, (l) =>
+      lines.push(String(l)),
+    )
+    const body = chat({ messages: [{ role: "user", content: "hi" }] })
+    await hooks["http.request"]({
+      kind: "primary",
+      model: { providerID: "llama-claw", id: "Mistral-5-Nano-Tiered" },
+      request: {
+        url: "http://127.0.0.1:9930/v1/chat/completions",
+        clone: () => ({ text: async () => body }),
+      },
+    })
+    const files = readdirSync(dir).filter((f) => f.endsWith(".json"))
+    expect(files.length).toBe(1)
+    expect(files[0]).toContain("-primary-")
+    expect(readFileSync(join(dir, files[0]), "utf8")).toBe(body)
+    expect(lines.some((l) => l.startsWith("wire kind=primary") && l.includes(files[0]))).toBe(true)
+  } finally {
+    delete process.env.LLAMA_CLAW_DEBUG
+    delete process.env.LLAMA_CLAW_DEBUG_WIRE
   }
 })
