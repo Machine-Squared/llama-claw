@@ -29,6 +29,7 @@ sleep 0.5
 echo "=== booting opencode serve against error mock ==="
 SERVE_OUT=/tmp/opencode/llama-claw-e2e-error/serve.out
 KEEP=1 SERVE_PORT="$SERVE_PORT" SWAP_URL="http://127.0.0.1:$PORT/v1" SWAP_KEY="$KEY" \
+  LLAMA_CLAW_DEBUG=/tmp/opencode/llama-claw-e2e-error/plugin.log \
   CFG=/tmp/opencode/llama-claw-e2e-error/config LOG=/tmp/opencode/llama-claw-e2e-error/serve.log \
   "$REPO/scripts/e2e-serve.sh" >"$SERVE_OUT" 2>&1 || { cat "$SERVE_OUT"; exit 1; }
 PW=$(grep -oE 'server password [A-Za-z0-9_-]+' /tmp/opencode/llama-claw-e2e-error/serve.log | head -1 | awk '{print $3}')

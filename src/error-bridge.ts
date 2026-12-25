@@ -50,6 +50,8 @@
 
 import { Effect, Stream } from "effect"
 import { HttpClientRequest } from "effect/http"
+import { appendFileSync, mkdirSync } from "node:fs"
+import { dirname } from "node:path"
 
 // oxlint-disable-next-line typescript-eslint/no-explicit-any
 type AnyErr = new (...args: any[]) => Error
@@ -58,14 +60,16 @@ function debugGuard(line: string): void {
   const file = process.env.LLAMA_CLAW_DEBUG
   if (!file) return
   try {
-    // oxlint-disable-next-line no-sync
-    (globalThis as { Bun?: { writeFileSync?: (p: string, d: string, append?: boolean) => void } }).Bun?.writeFileSync?.(
-      file,
-      `${new Date().toISOString()} [error-bridge] ${line}\n`,
-      true,
-    )
+    // plain appendFileSync: works in every runtime (plugin.ts already depends
+    // on node:fs), unlike a Bun-only write that silently no-ops elsewhere.
+    appendFileSync(file, `${new Date().toISOString()} [error-bridge] ${line}\n`)
   } catch {
-    // debug logging must never break error handling
+    try {
+      mkdirSync(dirname(file), { recursive: true })
+      appendFileSync(file, `${new Date().toISOString()} [error-bridge] ${line}\n`)
+    } catch {
+      // debug logging must never break error handling
+    }
   }
 }
 
@@ -77,7 +81,10 @@ let seedAttempted = false
 
 /** Teach the bridge which class counts as "ours" (from @opencode/ai/effect). */
 export function setOurAIError(cls: unknown): void {
-  if (typeof cls === "function" && !ourClass) ourClass = cls as AnyErr
+  if (typeof cls === "function" && !ourClass) {
+    ourClass = cls as AnyErr
+    debugGuard(`setOurAIError(${(cls as { name?: string }).name ?? "?"})`)
+  }
 }
 
 /** True once core's prototype is known (unit-test / debug visibility). */
@@ -147,10 +154,16 @@ function coreTagCtor(
   if (typeof ctor === "function") {
     try {
       const made = new ctor((patch ?? ((p: Record<string, unknown>) => p))({ _tag: tag, message: "llama-claw probe" }))
-      if (made) found = (props) => new ctor(props)
-    } catch {
+      if (made) {
+        found = (props) => new ctor(props)
+        debugGuard(`probe ${tag}: ok`)
+      }
+    } catch (e) {
       // not constructible from plain data: treat as unknown
+      debugGuard(`probe ${tag}: ctor exists but threw: ${(e as Error)?.message ?? String(e)}`)
     }
+  } else {
+    debugGuard(`probe ${tag}: no static ctor (statics=${typeof statics?.[tag] === "undefined" ? "undefined" : "present"})`)
   }
   coreTagCtors.set(tag, found)
   return found
@@ -182,31 +195,79 @@ function coreGenericReason(): {
  * core with an entirely unknown taxonomy keeps the old behavior rather than
  * crashing here.
  */
+/**
+ * Construct a core reason class from foreign props. Core's 2.6 reason classes
+ * are effect Schema classes that VALIDATE at construction: a full spread of
+ * our pinned copy's reason props throws "Schema validation failed" (foreign
+ * `http`/`body`/`cause` values are class instances from our copy and fail
+ * core's schemas). So: try the full props first; on failure retry with just
+ * the scalar fields (everything JSON-ish), which is all core needs to
+ * classify and print the failure. Returns undefined only if even the minimal
+ * build fails (core schema incompatible beyond salvage).
+ */
+function buildCoreReason(
+  ctor: (props: Record<string, unknown>) => unknown,
+  props: Record<string, unknown>,
+): unknown | undefined {
+  try {
+    return ctor(props)
+  } catch {
+    // full foreign shape rejected: fall through to the scalar fold
+  }
+  const minimal: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(props)) {
+    if (typeof v === "string" || typeof v === "number" || typeof v === "boolean") minimal[k] = v
+  }
+  // `message` is a prototype getter on Schema error classes — invisible to
+  // Object.entries but reachable by property access. Without this the remap
+  // loses the real provider message and falls back to the generic text.
+  const message = (props as { message?: unknown }).message
+  if (typeof minimal.message !== "string" && typeof message === "string") minimal.message = message
+  if (typeof minimal.message !== "string") minimal.message = "provider error"
+  try {
+    const made = ctor(minimal)
+    debugGuard(`buildCoreReason: scalar fold built ${JSON.stringify(String((made as { message?: unknown })?.message ?? "").slice(0, 120))}`)
+    return made
+  } catch (e) {
+    debugGuard(`buildCoreReason: minimal build threw: ${(e as Error)?.message ?? String(e)}`)
+    return undefined
+  }
+}
+
 function remapForeignReason(err: object): void {
   const e = err as { reason?: unknown }
   const reason = e.reason as { _tag?: unknown } | undefined
   if (!reason || typeof reason !== "object" || typeof reason._tag !== "string") return
   const props = reason as unknown as Record<string, unknown>
   const tag = reason._tag
+  // Schema error classes carry `message` as a prototype getter OR a
+  // non-enumerable own property (Error base): spread copies silently drop it.
+  // The scalar filter in buildCoreReason would miss it too — always read it
+  // through property access and re-attach to the copied props.
+  const message = typeof props.message === "string" ? props.message : undefined
   for (const candidate of TAG_RENAMES[tag] ?? []) {
     const ctor = coreTagCtor(candidate.tag, candidate.patch)
     if (!ctor) continue
-    try {
-      e.reason = ctor(candidate.patch ? candidate.patch({ ...props, _tag: candidate.tag }) : { ...props, _tag: candidate.tag })
-    } catch {
-      // shape unexpected for this tag: fall through to the generic fold
+    const base: Record<string, unknown> = candidate.patch
+      ? candidate.patch({ ...props, _tag: candidate.tag })
+      : { ...props, _tag: candidate.tag }
+    if (message !== undefined && typeof base.message !== "string") base.message = message
+    const rebuilt = buildCoreReason(ctor, base)
+    if (rebuilt !== undefined) {
+      e.reason = rebuilt
+      debugGuard(`remap ${tag} rebuilt via core ${candidate.tag}`)
+    } else {
+      debugGuard(`remap ${tag}: core ${candidate.tag} unbuildable`)
     }
     break
   }
   if (e.reason === reason && !coreTagCtor(tag)) {
     const generic = coreGenericReason()
     if (generic) {
-      try {
-        const base = { ...props, _tag: generic.tag }
-        e.reason = generic.ctor(generic.patch ? generic.patch(base) : base)
-      } catch {
-        // leave the original reason alone
-      }
+      const base: Record<string, unknown> = { ...props, _tag: generic.tag }
+      if (message !== undefined && typeof base.message !== "string") base.message = message
+      const rebuilt = buildCoreReason(generic.ctor, generic.patch ? generic.patch(base) : base)
+      if (rebuilt !== undefined) e.reason = rebuilt
     }
   }
   if (process.env.LLAMA_CLAW_DEBUG)
@@ -239,8 +300,14 @@ export function guardError(err: unknown): unknown {
     }
     return err
   }
-  if (!coreProto && err instanceof Error && (err as { _tag?: unknown })._tag === "AI.Error")
+  if (!coreProto && err instanceof Error && (err as { _tag?: unknown })._tag === "AI.Error") {
     coreProto = Object.getPrototypeOf(err)
+    debugGuard(
+      `captured coreProto; statics=[${Object.getOwnPropertyNames((coreProto as { constructor?: Record<string, unknown> }).constructor ?? {})
+        .filter((k) => /^[A-Z]/.test(k))
+        .join(",")}]`,
+    )
+  }
   return err
 }
 
@@ -278,8 +345,12 @@ export function guardFrames(execution: unknown): unknown {
 function seedCoreProto(runtime: unknown): Effect.Effect<void> {
   if (seedAttempted || coreProto) return Effect.void
   const execute = (runtime as { http?: { execute?: unknown } } | undefined)?.http?.execute
-  if (typeof execute !== "function") return Effect.void
+  if (typeof execute !== "function") {
+    debugGuard("seed skipped: no runtime.http.execute")
+    return Effect.void
+  }
   seedAttempted = true
+  debugGuard("seed firing against closed port")
   const seedRequest = HttpClientRequest.post("http://127.0.0.1:1/llama-claw-proto-seed")
   return Effect.succeed(seedRequest).pipe(
     Effect.flatMap((req) => (execute as (req: unknown, next?: unknown) => Effect.Effect<unknown, unknown>)(req, undefined)),
@@ -302,7 +373,7 @@ export function wrapExecute(
     debugGuard("transport.execute called")
     return seedCoreProto(runtime).pipe(
       Effect.andThen(execute(prepared, request, runtime, options) as Effect.Effect<unknown, unknown>),
-      Effect.tap(() => debugGuard("transport.execute ok")),
+      Effect.tap(() => Effect.sync(() => debugGuard("transport.execute ok"))),
       Effect.mapError((err) => {
         debugGuard(`transport.execute failed: ${(err as Error)?.name} ${String((err as { _tag?: unknown })?._tag)} reason=${String((err as { reason?: { _tag?: unknown } }).reason?._tag)}`)
         return guardError(err)

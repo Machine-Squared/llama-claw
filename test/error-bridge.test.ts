@@ -199,6 +199,51 @@ describe("reason tag remapping", () => {
     expect(folded).toBeInstanceOf(core26)
   })
 
+  test("rebuilds reasons through validating core classes (2.6.7 real behavior)", () => {
+    // Core 2.6.7 reason classes are effect Schema classes that validate at
+    // construction: the full foreign reason shape (copy-local `http`/`body`
+    // class instances) is rejected, and only a scalar fold constructs. This
+    // is the e9b22ab regression: without the scalar retry every llama-swap
+    // mid-stream error crashed core with `cases[tag].fields` undefined.
+    class CoreValidated extends Error {
+      readonly _tag = "AI.Error"
+      reason: unknown
+      constructor(props: { reason: unknown }) {
+        super((props.reason as { message?: string })?.message)
+        this.reason = props.reason
+      }
+    }
+    const scalarOnly = class {
+      readonly _tag = "Provider"
+      readonly message: string
+      readonly problem?: string
+      constructor(props: Record<string, unknown>) {
+        if (props._tag !== "Provider") throw new Error("unknown tag")
+        if (props.problem !== "internal" && props.problem !== "overloaded") throw new Error("missing problem")
+        for (const v of Object.values(props)) {
+          if (v !== null && typeof v !== "string" && typeof v !== "number" && typeof v !== "boolean")
+            throw new Error("Schema validation failed")
+        }
+        this.message = (props.message as string) ?? ""
+        this.problem = props.problem as string | undefined
+      }
+    }
+    ;(CoreValidated as unknown as Record<string, unknown>).Provider = scalarOnly
+    guardError(new CoreValidated({ reason: { _tag: "Provider", message: "seed", problem: "internal" } }))
+
+    // Foreign reason carries copy-local junk the 2.6 schema rejects, and the
+    // real message lives on a prototype GETTER (Schema class) — not an own
+    // property — so the scalar fold must pick it up via property access.
+    const reason = Object.create({ get message() { return "server is shutting down" } }) as Record<string, unknown>
+    reason._tag = "ProviderInternal"
+    reason.http = new (class {})()
+    reason.body = new (class {})()
+    const ours = new OurAIError({ reason })
+    const guarded = guardError(ours) as OurAIError
+    expect(guarded).toBeInstanceOf(CoreValidated)
+    expect(guarded.reason).toMatchObject({ _tag: "Provider", message: "server is shutting down", problem: "internal" })
+  })
+
   test("leaves tags the core still knows untouched (old core, old tag)", () => {
     const core24 = makeCore24()
     guardError(new core24({ reason: { _tag: "ProviderInternal", message: "seed" } }))
