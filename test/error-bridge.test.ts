@@ -110,6 +110,113 @@ describe("guardFrames", () => {
   })
 })
 
+// A fake core AIError for the 2.6 taxonomy: statics per reason class, each
+// rejecting tags it does not know (exactly like core's
+// `AIErrorReason.cases[tag].fields` lookup crashing on an unknown tag).
+function makeCore26() {
+  const known = new Set(["RateLimit", "InvalidRequest", "Authentication", "Provider", "Unsupported", "ContentFilter", "InvalidOutput", "Network", "Timeout"])
+  class CoreAIError26 extends Error {
+    readonly _tag = "AI.Error"
+    reason: unknown
+    constructor(props: { reason: unknown }) {
+      super((props.reason as { message?: string })?.message)
+      this.reason = props.reason
+    }
+  }
+  for (const tag of known) {
+    const ctor = class {
+      readonly _tag = tag
+      readonly message: string
+      readonly problem?: string
+      constructor(props: { _tag?: string; message?: string; problem?: string }) {
+        if (props._tag !== tag) throw new Error(`unknown tag ${String(props._tag)}`)
+        // Core's 2.6 Provider catch-all requires `problem` — mirror that so
+        // the bridge's field patching is exercised.
+        if (tag === "Provider" && props.problem === undefined) throw new Error("missing problem")
+        this.message = props.message ?? ""
+        this.problem = props.problem
+      }
+    }
+    ;(CoreAIError26 as unknown as Record<string, unknown>)[tag] = ctor
+  }
+  return CoreAIError26
+}
+
+// The old 2.4 taxonomy, for the "core still speaks our tags" case.
+function makeCore24() {
+  const known = new Set(["ProviderInternal", "UnknownProvider", "Transport", "UnsupportedOperation"])
+  class CoreAIError24 extends Error {
+    readonly _tag = "AI.Error"
+    reason: unknown
+    constructor(props: { reason: unknown }) {
+      super((props.reason as { message?: string })?.message)
+      this.reason = props.reason
+    }
+  }
+  for (const tag of known) {
+    const ctor = class {
+      readonly _tag = tag
+      readonly message: string
+      constructor(props: { _tag?: string; message?: string }) {
+        if (props._tag !== tag) throw new Error(`unknown tag ${String(props._tag)}`)
+        this.message = props.message ?? ""
+      }
+    }
+    ;(CoreAIError24 as unknown as Record<string, unknown>)[tag] = ctor
+  }
+  return CoreAIError24
+}
+
+const foreign = (tag: string, message = "boom") => new OurAIError({ reason: { _tag: tag, message } })
+
+describe("reason tag remapping", () => {
+  test("renames 2.4-only tags onto the 2.6 core taxonomy", () => {
+    const core26 = makeCore26()
+    guardError(new core26({ reason: { _tag: "Provider", message: "seed" } }))
+
+    const renamed = guardError(foreign("UnsupportedOperation")) as OurAIError
+    expect(renamed.reason).toMatchObject({ _tag: "Unsupported", message: "boom" })
+    const renamed2 = guardError(foreign("ContentPolicy")) as OurAIError
+    expect(renamed2.reason).toMatchObject({ _tag: "ContentFilter" })
+    const renamed3 = guardError(foreign("InvalidProviderOutput")) as OurAIError
+    expect(renamed3.reason).toMatchObject({ _tag: "InvalidOutput" })
+  })
+
+  test("renames ProviderInternal (every llama-swap mid-stream error) onto 2.6's Provider", () => {
+    const core26 = makeCore26()
+    guardError(new core26({ reason: { _tag: "Provider", message: "seed" } }))
+    const ours = guardError(foreign("ProviderInternal", "server is shutting down")) as OurAIError
+    expect(ours.reason).toMatchObject({ _tag: "Provider", message: "server is shutting down", problem: "internal" })
+    expect(ours).toBeInstanceOf(core26)
+  })
+
+  test("folds unknown foreign tags into a core generic tag", () => {
+    const core26 = makeCore26()
+    guardError(new core26({ reason: { _tag: "Provider", message: "seed" } }))
+    const folded = guardError(foreign("UnknownProvider")) as OurAIError
+    expect((folded.reason as { _tag: string })._tag).toBe("Provider")
+    expect(folded.reason).toMatchObject({ message: "boom", problem: "internal" })
+    expect(folded).toBeInstanceOf(core26)
+  })
+
+  test("leaves tags the core still knows untouched (old core, old tag)", () => {
+    const core24 = makeCore24()
+    guardError(new core24({ reason: { _tag: "ProviderInternal", message: "seed" } }))
+    const ours = guardError(foreign("UnsupportedOperation")) as OurAIError
+    expect(ours.reason).toMatchObject({ _tag: "UnsupportedOperation" })
+    const stillKnown = guardError(foreign("ProviderInternal")) as OurAIError
+    expect(stillKnown.reason).toMatchObject({ _tag: "ProviderInternal" })
+  })
+
+  test("remapping survives the guardEffect path", async () => {
+    const core26 = makeCore26()
+    guardError(new core26({ reason: { _tag: "Provider", message: "seed" } }))
+    const result = await settle(guardEffect(Effect.fail(foreign("Transport", "socket hung up"))) as Effect.Effect<unknown, unknown>)
+    expect(result.failed).toBeInstanceOf(core26)
+    expect((result.failed as OurAIError).reason).toMatchObject({ _tag: "Network", message: "socket hung up" })
+  })
+})
+
 describe("wrapExecute", () => {
   test("seeds the capture through the core runtime executor, then guards", async () => {
     // The fake core executor fails connection-refused-style with a core-class

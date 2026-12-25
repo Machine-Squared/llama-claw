@@ -111,6 +111,16 @@ createServer((req, res) => {
         res.end("data: [DONE]\n\n")
         return
       }
+      // CHAT_MALFORMED=1: HTTP 200 SSE whose frame body is not valid JSON.
+      // The stock 2.4.6 protocol raises InvalidProviderOutputError mid-stream
+      // (route/framing.js) — a tag OpenCode >= 2.6 core renamed to
+      // InvalidOutput. Pre-fix, core's withReason crashes on the foreign tag
+      // with "undefined is not an object (evaluating 'Pe.cases[i._tag].fields')".
+      if (process.env.CHAT_MALFORMED === "1") {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" })
+        res.end("data: {oops not json\n\n")
+        return
+      }
       // CHAT_ERROR=sse: reproduce llama-swap/llama.cpp's shutdown response —
       // HTTP 200, but the "stream" carries only a provider error frame.
       // OpenCode's OpenAIChat protocol must surface "server is shutting down",
