@@ -17,6 +17,7 @@ import { preloadAI } from "./ai-load.ts"
 import { catalogHash, mapModels } from "./mapping.ts"
 import { fetchModels, fetchRunning, normalizeBaseURL } from "./discover.ts"
 import { installReadAudio } from "./read-audio.ts"
+import { installRequestProbe } from "./request-probe.ts"
 import { DEFAULTS, type MappedModel, type PluginOptions, type ServerOptions } from "./types.ts"
 
 const DEBUG_FILE = process.env.LLAMA_CLAW_DEBUG
@@ -356,6 +357,15 @@ export default Plugin.define({
       })
     } catch (e) {
       debug("read-audio install failed", (e as Error)?.stack ?? String(e))
+    }
+
+    // Compaction cache-break probe: digest every chat request + every
+    // compaction/context draft into the LLAMA_CLAW_DEBUG log (see
+    // src/request-probe.ts). Zero cost unless LLAMA_CLAW_DEBUG is set.
+    try {
+      installRequestProbe(ctx.session as unknown as Parameters<typeof installRequestProbe>[0], debug)
+    } catch (e) {
+      debug("request-probe install failed", (e as Error)?.stack ?? String(e))
     }
 
     // Re-fold (and re-probe on settings change) when config is edited elsewhere.
