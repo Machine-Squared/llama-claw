@@ -30,6 +30,7 @@ import { appendFileSync } from "node:fs"
 import { resolveApiKey } from "./auth.ts"
 import { aiErrorClass, audioInstaller, stockLoadError, stockModel } from "./ai-load.ts"
 import { guardEffect, guardError, setOurAIError, wrapExecute } from "./error-bridge.ts"
+import { installMediaLowering } from "./media.ts"
 
 // ---------------------------------------------------------------------------
 // Cross-copy API bridge
@@ -292,7 +293,14 @@ function buildRoute(modelID: string, settings: any): unknown {
       debugLog(`audio: install failed for ${modelID}: ${(e as Error).message}`)
     }
   }
-  debugLog(`bridge: ${modelID} bridged (api=${record.name}, audio=${record.protocol?.body?.__llamaClawAudio === true})`)
+  // Run after audio splicing: this normalizes the final OpenAI body, including
+  // audio parts inserted by the audio wrapper above.
+  try {
+    installMediaLowering(record)
+  } catch (e) {
+    debugLog(`media: install failed for ${modelID}: ${(e as Error).message}`)
+  }
+  debugLog(`bridge: ${modelID} bridged (api=${record.name}, audio=${record.protocol?.body?.__llamaClawAudio === true}, media=${record.protocol?.body?.__llamaClawMedia === true})`)
   return { ...built, api: record }
 }
 

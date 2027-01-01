@@ -20,6 +20,7 @@ import { fetchModels, fetchRunning, normalizeBaseURL } from "./discover.ts"
 import { installReadAudio } from "./read-audio.ts"
 import { installRequestProbe } from "./request-probe.ts"
 import { installCompactionAligner } from "./compaction-align.ts"
+import { installTokenCounter } from "./token-count.ts"
 import { DEFAULTS, type MappedModel, type PluginOptions, type ServerOptions } from "./types.ts"
 
 const DEBUG_FILE = process.env.LLAMA_CLAW_DEBUG
@@ -50,6 +51,8 @@ interface ServerState {
   apiKeyRaw?: string | false
   /** last successfully mapped catalog; undefined until first probe succeeds */
   specs?: MappedModel[]
+  /** model ids reported ready by the latest successful /running probe */
+  ready: Set<string>
   hash?: string
   applied: Set<string>
   probing: boolean
@@ -83,6 +86,7 @@ function resolveOptions(
       languagePackage,
       audioInput: explicit.audioInput ?? defaultMultimodal(languagePackage),
       videoInput: explicit.videoInput ?? false,
+      tokenCount: explicit.tokenCount ?? opts.tokenCount,
     }
   }
   const pkg = typeof record?.provider.package === "string" ? record.provider.package : ""
@@ -97,6 +101,7 @@ function resolveOptions(
     includeSelectors: opts.includeSelectors,
     defaultContext: opts.defaultContext,
     defaultOutput: opts.defaultOutput,
+    tokenCount: opts.tokenCount,
   }
 }
 
@@ -127,6 +132,7 @@ function ensureState(
     providerID,
     baseURL: resolved.baseURL,
     options: resolved,
+    ready: new Set(),
     applied: new Set(),
     probing: false,
   }
@@ -225,6 +231,7 @@ function transformInto(
       providerID,
       baseURL: resolved.baseURL,
       options: resolved,
+      ready: new Set(),
       applied: new Set(),
       probing: false,
     }
@@ -302,6 +309,7 @@ function startProbe(ctx: Plugin.Context, st: ServerState, runtime: Runtime, refr
         fetchRunning(st.baseURL, headers),
       ])
       const specs = mapModels(models, running, st.options)
+      st.ready = new Set(running.filter((r) => r.state === "ready").map((r) => r.model ?? ""))
       const hash = catalogHash(specs)
       debug("probe ok", st.providerID, `${specs.length} models`, `hash=${hash}`)
       if (hash !== st.hash) {
@@ -312,6 +320,7 @@ function startProbe(ctx: Plugin.Context, st: ServerState, runtime: Runtime, refr
         await ctx.provider.reload()
       }
     } catch (error) {
+      st.ready = new Set()
       let message = error instanceof Error ? error.message : String(error)
       if (message.includes("401") && st.apiKey === undefined) {
         message += " — server requires auth; set apiKey (plugin option, servers.<id>.apiKey, or provider settings.apiKey; {file:/abs/path} supported)"
@@ -386,6 +395,30 @@ export default Plugin.define({
       installCompactionAligner(ctx.session as unknown as Parameters<typeof installCompactionAligner>[0], debug)
     } catch (e) {
       debug("compaction-align install failed", (e as Error)?.stack ?? String(e))
+    }
+
+    // Optional exact prompt counts. The resolver only exposes models whose
+    // latest /running probe said ready; unsupported endpoints are cached.
+    try {
+      installTokenCounter(
+        ctx.session as unknown as Parameters<typeof installTokenCounter>[0],
+        (providerID, modelID) => {
+          const st = runtime.servers.get(providerID)
+          if (!st || st.options.tokenCount !== true) return undefined
+          const spec = st.specs?.find((m) => m.id === modelID)
+          if (!spec) return undefined
+          const ready = st.ready.has(modelID) || (spec.selector?.targets.some((id) => st.ready.has(id)) ?? false)
+          return {
+            baseURL: st.baseURL,
+            headers: authHeaders(st.apiKey, st.options.headers),
+            limit: spec.spec.limit,
+            ready,
+          }
+        },
+        debug,
+      )
+    } catch (e) {
+      debug("token-count install failed", (e as Error)?.stack ?? String(e))
     }
 
     // Re-fold (and re-probe on settings change) when config is edited elsewhere.

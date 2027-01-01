@@ -86,6 +86,11 @@ time the key is rewritten into a plain `authorization` header with
 shape that survives the copy boundary.
 
 Plugin options: see `src/types.ts` (`PluginOptions` / `ServerOptions`).
+Set `tokenCount: true` per server to ask a ready upstream for exact prompt
+counts and cap outgoing `max_tokens` when its estimate is too large. This is
+opt-in because it adds HTTP requests; unsupported endpoints are cached for a
+minute and leave the request unchanged. OpenCode's internal compaction
+estimate is not replaced without an upstream core API change.
 NixOS deployment: `~/Projects/NIXOS` `modules/llm/opencode/llama-claw.nix`.
 
 ## Listening to audio/video (no tools, no MCP)

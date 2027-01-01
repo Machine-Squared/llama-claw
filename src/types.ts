@@ -170,6 +170,14 @@ export interface ServerOptions {
   /** Fallback output window. Default 4096. */
   defaultOutput?: number
   /**
+   * Use a ready upstream's exact prompt token count to cap outgoing max_tokens.
+   * Unsupported endpoints are probed once and cached for a minute. Default false
+   * (opt-in) to avoid extra HTTP requests. This never triggers a model load:
+   * counting is attempted only for models reported ready by /running. OpenCode's
+   * internal compaction estimate is unchanged; this only caps outgoing max_tokens.
+   */
+  tokenCount?: boolean
+  /**
    * Authoritative catalog entries merged over the discovered ones (and
    * synthesized when the server is unreachable). This is how a declarative
    * deployment (NixOS) keeps limits, effort ladders and modality flags in
